@@ -22,7 +22,7 @@ ModelName = Literal[
     "lstm_res",
 ]
 
-UNTUNED = ("persistence", "ridge", "sj_mlp")
+UNTUNED: tuple[ModelName, ...] = ("persistence", "ridge", "sj_mlp")
 
 
 @dataclass

@@ -1,24 +1,22 @@
 .venv/
-.env
 __pycache__/
-.pytest_cache/
 .ruff_cache/
+.pytest_cache/
+.vscode/
 
-runs/
-mlruns/
-mlflow.db
-docs/
+.env
 
 data/
 references/
+runs/
+mlruns/
+mlflow.db
+
+docs/
+papers/
+
 .terraform/
 *.tfstate
 *.tfstate.*
-
-arc/
-*.zip
-*.pdf
-*.pptx
-*.docx
-*.txt
-*.mp4
+*.tfvars
+*.tfplan

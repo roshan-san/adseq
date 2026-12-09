@@ -43,12 +43,7 @@ def evaluate_cmd(cfg: Cfg) -> None:
 
 
 def report_cmd(cfg: Cfg) -> None:
-    start_tracking(cfg)
     make_report(cfg)
-
-
-def reproduce_cmd() -> None:
-    reproduce()
 
 
 def main() -> None:
@@ -60,6 +55,6 @@ def main() -> None:
             "tune": tune_cmd,
             "evaluate": evaluate_cmd,
             "report": report_cmd,
-            "reproduce": reproduce_cmd,
+            "reproduce": reproduce,
         }
     )
