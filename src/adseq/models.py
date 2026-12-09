@@ -6,25 +6,30 @@ import numpy as np
 import torch
 from optuna.trial import Trial
 from sklearn.linear_model import RidgeCV
-from sklearn.metrics import mean_absolute_error, mean_absolute_percentage_error
 from sklearn.model_selection import TimeSeriesSplit
 from sklearn.neural_network import MLPRegressor
 from sklearn.pipeline import Pipeline, make_pipeline
 from sklearn.preprocessing import StandardScaler
 from torch import nn
 
-from .config import EPOCH_WINDOWS, ModelName, Training
+from .config import ModelName
 from .data import WINDOWS, Dataset, chunks
 
 RIDGE_CV_GAP = 300
+RNN_PATIENCE = 20
+RNN_EPOCH_WINDOWS = 30_000
+LGBM_MAX_ROUNDS = 5000
+LGBM_PATIENCE = 100
+DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+CELLS = {"rnn": nn.RNN, "gru": nn.GRU, "lstm": nn.LSTM}
 
 
-def fit_ridge(ds: Dataset, rows: np.ndarray) -> tuple[Pipeline, dict]:
+def fit_ridge(ds: Dataset) -> tuple[Pipeline, dict]:
+    rows = ds.part("train")
     model = make_pipeline(StandardScaler(), RidgeCV(cv=TimeSeriesSplit(gap=RIDGE_CV_GAP)))
     model.fit(ds.X[rows].astype(float), ds.y_true[rows])
     ridge = model.named_steps["ridgecv"]
-    info = {"alpha": float(ridge.alpha_), "n_params": ridge.coef_.size + 1}
-    return model, info
+    return model, {"alpha": float(ridge.alpha_), "n_params": ridge.coef_.size + 1}
 
 
 def sj_mlp_pipeline(seed: int) -> Pipeline:
@@ -40,16 +45,13 @@ def sj_mlp_pipeline(seed: int) -> Pipeline:
     return make_pipeline(StandardScaler(), mlp)
 
 
-def fit_sj_mlp(ds: Dataset, rows: np.ndarray, seed: int) -> tuple[Pipeline, dict]:
+def fit_sj_mlp(ds: Dataset, seed: int) -> tuple[Pipeline, dict]:
+    rows = ds.part("train")
     model = sj_mlp_pipeline(seed)
     model.fit(ds.X[rows].astype(float), ds.y_true[rows].astype(float))
     mlp = model.named_steps["mlpregressor"]
     n_params = sum(w.size for w in mlp.coefs_) + sum(b.size for b in mlp.intercepts_)
     return model, {"epochs_run": mlp.n_iter_, "n_params": n_params}
-
-
-LGBM_MAX_ROUNDS = 5000
-LGBM_PATIENCE = 100
 
 
 def space_lgbm(trial: Trial) -> dict:
@@ -68,10 +70,9 @@ def tree_input(ds: Dataset, idx: np.ndarray, window: int) -> np.ndarray:
     return np.hstack([ds.windows(idx, window).reshape(len(idx), -1), ds.static[idx]])
 
 
-def fit_lgbm(
-    residual: bool, hp: dict, ds: Dataset, seed: int, rounds: int | None = None
-) -> tuple[lgb.Booster, dict]:
-    y = ds.y - ds.base_level(residual)
+def fit_lgbm(residual: bool, hp: dict, ds: Dataset, seed: int) -> tuple[lgb.Booster, dict]:
+    target = ds.y - ds.base_level(residual)
+    train, val = ds.part("train"), ds.part("val")
     params = {k: v for k, v in hp.items() if k != "window"} | {
         "objective": "l2",
         "metric": "rmse",
@@ -81,15 +82,8 @@ def fit_lgbm(
         "force_row_wise": True,
         "verbosity": -1,
     }
-    if rounds is not None:
-        rows = ds.pretest()
-        d_all = lgb.Dataset(tree_input(ds, rows, hp["window"]), y[rows], free_raw_data=True)
-        booster = lgb.train(params, d_all, num_boost_round=rounds)
-        return booster, {"rounds": rounds}
-
-    train, val = ds.part("train"), ds.part("val")
-    d_train = lgb.Dataset(tree_input(ds, train, hp["window"]), y[train], free_raw_data=True)
-    d_val = d_train.create_valid(tree_input(ds, val, hp["window"]), y[val])
+    d_train = lgb.Dataset(tree_input(ds, train, hp["window"]), target[train], free_raw_data=True)
+    d_val = d_train.create_valid(tree_input(ds, val, hp["window"]), target[val])
     booster = lgb.train(
         params,
         d_train,
@@ -98,33 +92,22 @@ def fit_lgbm(
         valid_names=["val"],
         callbacks=[lgb.early_stopping(LGBM_PATIENCE, verbose=False)],
     )
-
     best = booster.best_iteration
     trees = booster.dump_model(num_iteration=best)["tree_info"]
-    info = {
+    return booster, {
         "best_round": best,
         "val_rmse_scaled": booster.best_score["val"]["rmse"],
         "n_params": sum(t["num_leaves"] for t in trees),
     }
-    return booster, info
 
 
 def predict_lgbm(booster: lgb.Booster, residual: bool, hp: dict, ds: Dataset) -> np.ndarray:
-    out = np.concatenate(
-        [
-            np.asarray(
-                booster.predict(
-                    tree_input(ds, c, hp["window"]), num_iteration=booster.best_iteration
-                )
-            )
-            for c in chunks(np.arange(len(ds.y)))
-        ]
-    )
+    def predict_chunk(c: np.ndarray) -> np.ndarray:
+        x = tree_input(ds, c, hp["window"])
+        return np.asarray(booster.predict(x, num_iteration=booster.best_iteration))
+
+    out = np.concatenate([predict_chunk(c) for c in chunks(np.arange(len(ds.y)))])
     return ds.unscale(out + ds.base_level(residual))
-
-
-DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-CELLS = {"rnn": nn.RNN, "gru": nn.GRU, "lstm": nn.LSTM}
 
 
 class RecurrentNet(nn.Module):
@@ -168,32 +151,23 @@ def net_input(ds: Dataset, idx: np.ndarray, window: int) -> tuple[torch.Tensor, 
 
 
 def fit_recurrent(
-    cell: str,
-    residual: bool,
-    hp: dict,
-    ds: Dataset,
-    train: Training,
-    seed: int,
-    epochs: int | None = None,
+    cell: str, residual: bool, hp: dict, ds: Dataset, seed: int, max_epochs: int
 ) -> tuple[RecurrentNet, dict]:
-    refit = epochs is not None
-    train_idx = ds.pretest() if refit else ds.part("train")
-    y = torch.from_numpy((ds.y - ds.base_level(residual)).astype(np.float32))
+    train, val = ds.part("train"), ds.part("val")
+    target = torch.from_numpy((ds.y - ds.base_level(residual)).astype(np.float32))
 
     torch.manual_seed(seed)
     model = RecurrentNet(cell, residual, hp, ds.n_seq, ds.n_static).to(DEVICE)
     opt = torch.optim.AdamW(model.parameters(), lr=hp["lr"], weight_decay=hp["weight_decay"])
     loss_fn = nn.MSELoss()
-    n_params = sum(p.numel() for p in model.parameters())
 
     def train_epoch() -> float:
         model.train()
-        draw = torch.randperm(len(train_idx))[:EPOCH_WINDOWS].numpy()
-        order = train_idx[draw]
+        order = train[torch.randperm(len(train))[:RNN_EPOCH_WINDOWS].numpy()]
         loss_sum = 0.0
         for i in range(0, len(order), hp["batch_size"]):
             batch = order[i : i + hp["batch_size"]]
-            loss = loss_fn(model(*net_input(ds, batch, hp["window"])), y[batch].to(DEVICE))
+            loss = loss_fn(model(*net_input(ds, batch, hp["window"])), target[batch].to(DEVICE))
             opt.zero_grad()
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -201,48 +175,29 @@ def fit_recurrent(
             loss_sum += loss.item() * len(batch)
         return loss_sum / len(order)
 
-    if refit:
-        for epoch in range(1, epochs + 1):
-            mlflow.log_metrics({"epoch_train_mse_scaled": train_epoch()}, step=epoch)
-        return model, {"epochs": epochs, "n_params": n_params}
-
-    val_idx = ds.part("val")
-    val_chunks = chunks(val_idx)
-    val_base, val_true = ds.base_level(residual)[val_idx], ds.y_true[val_idx]
-
-    def val_scores() -> dict[str, float]:
+    def val_rmse() -> float:
         model.eval()
-        sq, preds = 0.0, []
+        sq_sum = 0.0
         with torch.no_grad():
-            for c in val_chunks:
+            for c in chunks(val):
                 pred = model(*net_input(ds, c, hp["window"]))
-                sq += (pred - y[c].to(DEVICE)).pow(2).sum().item()
-                preds.append(pred.cpu().numpy().astype(float))
-        pred_ft = ds.unscale(np.concatenate(preds) + val_base)
-        return {
-            "epoch_val_rmse_scaled": (sq / len(val_idx)) ** 0.5,
-            "epoch_val_mae": float(mean_absolute_error(val_true, pred_ft)),
-            "epoch_val_mape": 100 * float(mean_absolute_percentage_error(val_true, pred_ft)),
-        }
+                sq_sum += (pred - target[c].to(DEVICE)).pow(2).sum().item()
+        return (sq_sum / len(val)) ** 0.5
 
-    scores = val_scores()
-    mlflow.log_metrics(scores, step=0)
-    best_rmse, best_state, best_epoch = (
-        scores["epoch_val_rmse_scaled"],
-        copy.deepcopy(model.state_dict()),
-        0,
-    )
-    for epoch in range(1, train.max_epochs + 1):
-        train_loss = train_epoch()
-        scores = val_scores()
-        mlflow.log_metrics({"epoch_train_mse_scaled": train_loss, **scores}, step=epoch)
-        rmse = scores["epoch_val_rmse_scaled"]
+    best_rmse, best_epoch, best_state = val_rmse(), 0, copy.deepcopy(model.state_dict())
+    mlflow.log_metric("epoch_val_rmse_scaled", best_rmse, step=0)
+    for epoch in range(1, max_epochs + 1):
+        train_mse, rmse = train_epoch(), val_rmse()
+        mlflow.log_metrics(
+            {"epoch_train_mse_scaled": train_mse, "epoch_val_rmse_scaled": rmse}, step=epoch
+        )
         if rmse < best_rmse:
-            best_rmse, best_state, best_epoch = rmse, copy.deepcopy(model.state_dict()), epoch
-        if epoch - best_epoch >= train.patience:
+            best_rmse, best_epoch, best_state = rmse, epoch, copy.deepcopy(model.state_dict())
+        elif epoch - best_epoch >= RNN_PATIENCE:
             break
 
     model.load_state_dict(best_state)
+    n_params = sum(p.numel() for p in model.parameters())
     return model, {"best_epoch": best_epoch, "val_rmse_scaled": best_rmse, "n_params": n_params}
 
 
@@ -261,44 +216,17 @@ def predict_recurrent(net: RecurrentNet, residual: bool, hp: dict, ds: Dataset) 
 Fitted = RecurrentNet | lgb.Booster | Pipeline | None
 
 
-def fit(
-    name: ModelName,
-    hp: dict,
-    ds: Dataset,
-    train: Training,
-    seed: int,
-) -> tuple[Fitted, dict]:
+def fit(name: ModelName, hp: dict, ds: Dataset, seed: int, max_epochs: int) -> tuple[Fitted, dict]:
     residual = name.endswith("_res")
     if name == "persistence":
         return None, {"n_params": 0}
     if name == "ridge":
-        return fit_ridge(ds, ds.part("train"))
+        return fit_ridge(ds)
     if name == "sj_mlp":
-        return fit_sj_mlp(ds, ds.part("train"), seed)
+        return fit_sj_mlp(ds, seed)
     if name.startswith("lgbm"):
         return fit_lgbm(residual, hp, ds, seed)
-    return fit_recurrent(name.removesuffix("_res"), residual, hp, ds, train, seed)
-
-
-def refit(
-    name: ModelName,
-    hp: dict,
-    ds: Dataset,
-    train: Training,
-    seed: int,
-    info: dict,
-) -> tuple[Fitted, dict]:
-    residual = name.endswith("_res")
-    if name == "persistence":
-        return None, {"n_params": 0}
-    if name == "ridge":
-        return fit_ridge(ds, ds.pretest())
-    if name == "sj_mlp":
-        return fit_sj_mlp(ds, ds.pretest(), seed)
-    if name.startswith("lgbm"):
-        return fit_lgbm(residual, hp, ds, seed, rounds=int(info["best_round"]))
-    cell = name.removesuffix("_res")
-    return fit_recurrent(cell, residual, hp, ds, train, seed, epochs=int(info["best_epoch"]))
+    return fit_recurrent(name.removesuffix("_res"), residual, hp, ds, seed, max_epochs)
 
 
 def predict(fitted: Fitted, name: ModelName, hp: dict, ds: Dataset) -> np.ndarray:

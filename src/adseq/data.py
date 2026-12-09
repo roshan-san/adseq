@@ -83,9 +83,6 @@ class Dataset:
             rows &= self.pos % self.stride == 0
         return np.flatnonzero(rows)
 
-    def pretest(self) -> np.ndarray:
-        return np.concatenate([self.part("train"), self.part("val")])
-
     def base_level(self, residual: bool) -> np.ndarray:
         return self.scale(self.y_prev) if residual else np.zeros_like(self.y)
 

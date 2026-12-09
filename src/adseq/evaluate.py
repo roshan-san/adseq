@@ -13,12 +13,28 @@ from sklearn.metrics import (
 )
 from sklearn.model_selection import train_test_split
 
-from .config import EVAL, UNTUNED, Config, ModelName
+from .config import UNTUNED, Config, ModelName
 from .data import TARGET, Dataset, load_processed
-from .models import fit, predict, refit, sj_mlp_pipeline
+from .models import fit, predict, sj_mlp_pipeline
 from .tune import n_done, open_study, run_tags
 
 SPLITS = ("train", "val", "test")
+
+
+def regression_metrics(y: np.ndarray, p: np.ndarray, k: int = 1) -> dict[str, float]:
+    n = len(y)
+    rmse = float(root_mean_squared_error(y, p))
+    mape = float(mean_absolute_percentage_error(y, p))
+    r2 = float(r2_score(y, p, force_finite=False))
+    adj_r2 = 1 - (1 - r2) * (n - 1) / (n - k - 1) if n > k + 1 else float("nan")
+    return {
+        "rmse": rmse,
+        "mae": float(mean_absolute_error(y, p)),
+        "mape": 100 * mape,
+        "r2": r2,
+        "adj_r2": adj_r2,
+        "teei": mape**2 * rmse / adj_r2 if adj_r2 > 0 else float("nan"),
+    }
 
 
 def best_params(cfg: Config, ds: Dataset, model: ModelName) -> dict:
@@ -47,7 +63,7 @@ def log_summary(split: str, per_seed: list[dict[str, float]]) -> None:
     mlflow.log_metrics(mean | std)
 
 
-def log_preds(ds: Dataset, fits: np.ndarray, preds: np.ndarray) -> None:
+def log_preds(ds: Dataset, preds: np.ndarray) -> None:
     with tempfile.TemporaryDirectory() as d:
         path = Path(d, "preds.npz")
         np.savez_compressed(
@@ -55,78 +71,53 @@ def log_preds(ds: Dataset, fits: np.ndarray, preds: np.ndarray) -> None:
             dates=ds.dates.strftime("%Y-%m-%d %H:%M").to_numpy(str),
             split=ds.split,
             y_true=ds.y_true,
-            fits=fits,
             preds=preds,
         )
         mlflow.log_artifact(str(path))
 
 
-def regression_metrics(y: np.ndarray, p: np.ndarray, k: int = 1) -> dict[str, float]:
-    n = len(y)
-    rmse = float(root_mean_squared_error(y, p))
-    mape = float(mean_absolute_percentage_error(y, p))
-    r2 = float(r2_score(y, p, force_finite=False))
-    adj_r2 = 1 - (1 - r2) * (n - 1) / (n - k - 1) if n > k + 1 else float("nan")
-    return {
-        "rmse": rmse,
-        "mae": float(mean_absolute_error(y, p)),
-        "mape": 100 * mape,
-        "r2": r2,
-        "adj_r2": adj_r2,
-        "teei": mape**2 * rmse / adj_r2 if adj_r2 > 0 else float("nan"),
-    }
+def mean_std(scores: list[dict[str, float]]) -> str:
+    rmse = pd.Series([s["rmse"] for s in scores])
+    return f"{rmse.mean():.2f}" + (f" ± {rmse.std():.2f}" if len(rmse) > 1 else "")
 
 
 def evaluate(cfg: Config, ds: Dataset, name: ModelName) -> None:
     hp = best_params(cfg, ds, name)
     n_inputs = 1 if name == "persistence" else ds.n_features
-    train = cfg.training(EVAL)
-    va, te = ds.part("val"), ds.part("test")
+    preds = []
+    scores: dict[str, list[dict[str, float]]] = {split: [] for split in SPLITS}
 
-    def metrics(p: np.ndarray, rows: np.ndarray) -> dict[str, float]:
-        return regression_metrics(ds.y_true[rows], p[rows], n_inputs)
-
-    fits, preds, trains, vals, tests = [], [], [], [], []
     with mlflow.start_run(run_name=f"eval/{name}", tags=run_tags("eval", name)):
         mlflow.log_param("y_scale", ds.y_scale)
         for seed in cfg.seeds:
             with mlflow.start_run(run_name=f"seed-{seed}", nested=True, tags={"seed": str(seed)}):
-                fitted, info = fit(name, hp, ds, train, seed)
-                fit_pred = predict(fitted, name, hp, ds)
-                with mlflow.start_run(run_name="refit", nested=True):
-                    final, refit_info = refit(name, hp, ds, train, seed, info)
-                    mlflow.log_metrics(refit_info)
-                pred = predict(final, name, hp, ds)
-                scores = {
-                    "train": metrics(fit_pred, ds.part("train")),
-                    "val": metrics(fit_pred, va),
-                    "test": metrics(pred, te),
-                }
+                fitted, info = fit(name, hp, ds, seed, cfg.max_epochs)
+                pred = predict(fitted, name, hp, ds)
+                seed_scores = {}
+                for split in SPLITS:
+                    rows = ds.part(split)
+                    seed_scores[split] = regression_metrics(ds.y_true[rows], pred[rows], n_inputs)
+                    scores[split].append(seed_scores[split])
                 mlflow.log_params({"seed": seed, **hp})
                 mlflow.log_metrics(info)
-                mlflow.log_metrics({f"{s}_{k}": v for s, m in scores.items() for k, v in m.items()})
-            fits.append(fit_pred)
+                mlflow.log_metrics(
+                    {f"{s}_{k}": v for s, m in seed_scores.items() for k, v in m.items()}
+                )
             preds.append(pred)
-            trains.append(scores["train"])
-            vals.append(v := scores["val"])
-            tests.append(t := scores["test"])
+            val, test = seed_scores["val"], seed_scores["test"]
             print(
-                f"[eval] {name} seed {seed}: val RMSE {v['rmse']:.2f}; "
-                f"test RMSE {t['rmse']:.2f}, R2 {t['r2']:.3f}"
+                f"[eval] {name} seed {seed}: val RMSE {val['rmse']:.2f}; "
+                f"test RMSE {test['rmse']:.2f}, R2 {test['r2']:.3f}"
             )
-        log_summary("train", trains)
-        log_summary("val", vals)
-        log_summary("test", tests)
+
+        for split, per_seed in scores.items():
+            log_summary(split, per_seed)
         mlflow.log_metric("n_seeds", float(len(cfg.seeds)))
-
-        def mean_std(scores: list[dict[str, float]]) -> str:
-            rmse = pd.Series([s["rmse"] for s in scores])
-            return f"{rmse.mean():.2f}" + (f" ± {rmse.std():.2f}" if len(rmse) > 1 else "")
-
-        print(
-            f"[eval] {name}: done, val RMSE {mean_std(vals)}, test RMSE {mean_std(tests)} ft^3/min"
-        )
-        log_preds(ds, np.array(fits), np.array(preds))
+        log_preds(ds, np.array(preds))
+    print(
+        f"[eval] {name}: done, val RMSE {mean_std(scores['val'])}, "
+        f"test RMSE {mean_std(scores['test'])} ft^3/min"
+    )
 
 
 SJ_NOTEBOOK = {
@@ -154,7 +145,5 @@ def reproduce() -> None:
         "mape": m["mape"] / 100,
     }
     for k, published in SJ_NOTEBOOK.items():
-        same = round(ours[k], 3) == published
-        print(
-            f"[reproduce] {k:9s} theirs {published:8.3f}  ours {ours[k]:8.3f}  {'match' if same else 'DIFFERS'}"
-        )
+        verdict = "match" if round(ours[k], 3) == published else "DIFFERS"
+        print(f"[reproduce] {k:9s} theirs {published:8.3f}  ours {ours[k]:8.3f}  {verdict}")

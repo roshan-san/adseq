@@ -3,15 +3,16 @@ import platform
 import subprocess
 
 import mlflow
-import numpy as np
 import optuna
 from optuna.trial import FrozenTrial, Trial, TrialState
 
-from .config import PROTOCOL, TUNE, Config, ModelName, Training
+from .config import UNTUNED, Config, ModelName
 from .data import Dataset
 from .models import fit, space
 
 optuna.logging.set_verbosity(optuna.logging.WARNING)
+
+TRIAL_SEED = 0
 
 
 def git_commit() -> str:
@@ -41,15 +42,6 @@ def open_study(cfg: Config, name: ModelName) -> optuna.Study:
         load_if_exists=True,
     )
     study.sampler = optuna.samplers.TPESampler(seed=len(study.trials))
-    stamp = {"protocol": PROTOCOL, "trial_seeds": list(cfg.trial_seeds)}
-    if not study.trials:
-        for k, v in stamp.items():
-            study.set_user_attr(k, v)
-    elif study.user_attrs.get("protocol") != PROTOCOL:
-        raise SystemExit(
-            f"{path} was tuned under protocol {study.user_attrs.get('protocol', 1)}, "
-            f"this code is protocol {PROTOCOL}: tune again under a new --name"
-        )
     return study
 
 
@@ -57,51 +49,41 @@ def n_done(study: optuna.Study) -> int:
     return len(study.get_trials(deepcopy=False, states=(TrialState.COMPLETE,)))
 
 
-def run_trial(
-    trial: Trial, name: ModelName, ds: Dataset, train: Training, seeds: tuple[int, ...]
-) -> float:
+def run_trial(trial: Trial, name: ModelName, ds: Dataset, max_epochs: int) -> float:
     hp = space(trial, name)
     with mlflow.start_run(run_name=f"trial-{trial.number}", nested=True):
         mlflow.log_params(hp)
-        rmses = []
-        for seed in seeds:
-            with mlflow.start_run(run_name=f"seed-{seed}", nested=True, tags={"seed": str(seed)}):
-                _, info = fit(name, hp, ds, train, seed)
-                mlflow.log_metrics(info)
-            rmses.append(info["val_rmse_scaled"])
-        mean = float(np.mean(rmses))
-        mlflow.log_metrics({"val_rmse_scaled": mean, "val_rmse_scaled_std": float(np.std(rmses))})
-    return mean
+        _, info = fit(name, hp, ds, TRIAL_SEED, max_epochs)
+        mlflow.log_metrics(info)
+    return info["val_rmse_scaled"]
 
 
 def tune(cfg: Config, ds: Dataset, name: ModelName) -> dict:
+    if name in UNTUNED:
+        print(f"[tune] {name}: nothing to tune")
+        return {}
     study = open_study(cfg, name)
-    done = n_done(study)
-    if done and (seeds := study.user_attrs.get("trial_seeds")) != list(cfg.trial_seeds):
-        raise SystemExit(f"{name} was tuned with --trial-seeds {seeds}: continue with the same")
+    todo = cfg.n_trials - n_done(study)
 
     def progress(study: optuna.Study, trial: FrozenTrial) -> None:
         if trial.state == TrialState.COMPLETE and trial.value is not None:
             minutes = trial.duration.total_seconds() / 60 if trial.duration else float("nan")
             print(
                 f"[tune] {name} trial {n_done(study)}/{cfg.n_trials}: "
-                f"val RMSE {trial.value * ds.y_scale:.2f} (mean of {len(cfg.trial_seeds)} seeds), "
+                f"val RMSE {trial.value * ds.y_scale:.2f}, "
                 f"best {study.best_value * ds.y_scale:.2f} ft^3/min ({minutes:.1f} min)"
             )
 
-    if done < cfg.n_trials:
-        print(
-            f"[tune] {name}: {done}/{cfg.n_trials} trials done, running {cfg.n_trials - done} more"
-        )
-    else:
-        print(f"[tune] {name}: already tuned ({done}/{cfg.n_trials} trials)")
     with mlflow.start_run(run_name=f"tune/{name}", tags=run_tags("tune", name)):
-        if done < cfg.n_trials:
+        if todo > 0:
+            print(f"[tune] {name}: running {todo} of {cfg.n_trials} trials")
             study.optimize(
-                lambda trial: run_trial(trial, name, ds, cfg.training(TUNE), cfg.trial_seeds),
-                n_trials=cfg.n_trials - done,
+                lambda trial: run_trial(trial, name, ds, cfg.max_epochs),
+                n_trials=todo,
                 callbacks=[progress],
             )
+        else:
+            print(f"[tune] {name}: already tuned ({cfg.n_trials} trials)")
         best, val = study.best_params, study.best_value
         mlflow.log_params(best)
         mlflow.log_metrics({"best_val_rmse_scaled": val, "best_val_rmse": val * ds.y_scale})

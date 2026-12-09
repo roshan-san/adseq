@@ -26,10 +26,10 @@ uv run adseq tune --models gru_res gru && uv run adseq evaluate --models gru_res
 uv run adseq tune --models lstm_res lstm && uv run adseq evaluate --models lstm_res lstm
 uv run adseq tune --models lgbm_res lgbm && uv run adseq evaluate --models lgbm_res lgbm
 uv run adseq report
-uv run adseq ui
+uv run mlflow ui          # local runs; on Databricks open the workspace
 ```
 
-Results go to MLflow (`runs/mlflow.db`, or Databricks when `.env` sets `MLFLOW_TRACKING_URI=databricks`;
+Results go to MLflow (`mlflow.db`, or Databricks when `.env` sets `MLFLOW_TRACKING_URI=databricks`;
 see `.env.example`) and `runs/main/`. With several machines, log to Databricks and run each model's
 `tune` and `evaluate` on the same machine: its Optuna study is a local file in `runs/main/`. `uv run adseq <command> --help` lists
 the options.
