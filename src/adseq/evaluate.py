@@ -4,6 +4,7 @@ from pathlib import Path
 import mlflow
 import numpy as np
 import pandas as pd
+from mlflow.artifacts import load_dict
 from sklearn.metrics import (
     mean_absolute_error,
     mean_absolute_percentage_error,
@@ -16,7 +17,7 @@ from sklearn.model_selection import train_test_split
 from .config import UNTUNED, Config, ModelName
 from .data import TARGET, Dataset, load_processed
 from .models import fit, predict, sj_mlp_pipeline
-from .tune import n_done, open_study, run_tags
+from .tracking import latest, run_tags
 
 SPLITS = ("train", "val", "test")
 
@@ -37,23 +38,24 @@ def regression_metrics(y: np.ndarray, p: np.ndarray, k: int = 1) -> dict[str, fl
     }
 
 
-def best_params(cfg: Config, ds: Dataset, model: ModelName) -> dict:
+def best_params(cfg: Config, model: ModelName) -> dict:
     seeds = " ".join(map(str, cfg.seeds))
     if model in UNTUNED:
         print(f"[eval] {model}: nothing to tune; seeds {seeds}")
         return {}
-    study = open_study(cfg, model)
-    if (done := n_done(study)) < cfg.n_trials:
+    tuned = latest(cfg, "tune")
+    done = tuned.at[model, "metrics.n_trials"] if model in tuned.index else 0
+    if not done >= cfg.n_trials:
         raise LookupError(
-            f"{model}: {done}/{cfg.n_trials} trials tuned in {cfg.name}: run "
+            f"{model}: no finished tuning run with {cfg.n_trials} trials in {cfg.name}: run "
             f"`adseq tune --name {cfg.name} --models {model} --n-trials {cfg.n_trials}` first"
         )
-    best = study.best_trial
+    run = tuned.loc[model]
     print(
-        f"[eval] {model}: best of {done} trials is trial {best.number} "
-        f"(val RMSE {study.best_value * ds.y_scale:.2f} ft^3/min); seeds {seeds}"
+        f"[eval] {model}: best of {int(done)} trials "
+        f"(val RMSE {run['metrics.best_val_rmse']:.2f} ft^3/min); seeds {seeds}"
     )
-    return best.params
+    return load_dict(f"runs:/{run['run_id']}/best_params.json")
 
 
 def log_summary(split: str, per_seed: list[dict[str, float]]) -> None:
@@ -82,7 +84,7 @@ def mean_std(scores: list[dict[str, float]]) -> str:
 
 
 def evaluate(cfg: Config, ds: Dataset, name: ModelName) -> None:
-    hp = best_params(cfg, ds, name)
+    hp = best_params(cfg, name)
     n_inputs = 1 if name == "persistence" else ds.n_features
     preds = []
     scores: dict[str, list[dict[str, float]]] = {split: [] for split in SPLITS}

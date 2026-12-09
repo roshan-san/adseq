@@ -13,6 +13,7 @@ from mlflow.artifacts import download_artifacts
 from scipy.stats import t as student_t
 
 from .config import Config
+from .tracking import latest
 
 NAMES = {
     "sj_mlp": "MLP, Schroer & Just (retrained)",
@@ -40,18 +41,6 @@ SHOWN = (
 )
 ZOOM = ("2023-02-17", "2023-02-28")
 UNITS = "ft$^3$/min"
-
-
-def latest(cfg: Config, stage: str) -> pd.DataFrame:
-    runs = mlflow.search_runs(
-        experiment_names=[cfg.experiment],
-        filter_string=f"tags.stage = '{stage}' AND attributes.status = 'FINISHED'",
-        order_by=["attributes.start_time DESC"],
-    )
-    if runs.empty:
-        return runs
-    runs["model"] = runs["tags.model"]
-    return runs.drop_duplicates("model").set_index("model")
 
 
 def ordered(df: pd.DataFrame) -> pd.DataFrame:

@@ -64,8 +64,8 @@ Test is evaluated once: fix every design choice on the validation split first, t
 experiment under a fresh `--name` and report every model.
 
 Use a new `--name` (default `main`) whenever you re-run after changing the code, so old and new
-results don't mix. With several machines, log to Databricks and run each model's `tune` and
-`evaluate` on the same machine: its Optuna study is a local file in `runs/<name>/`.
+results don't mix. With several machines, log to Databricks: `evaluate` reads the tuned
+hyperparameters from MLflow, so a model can be tuned on one machine and evaluated on another.
 
 ## Data and references
 

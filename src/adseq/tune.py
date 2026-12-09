@@ -1,7 +1,3 @@
-import os
-import platform
-import subprocess
-
 import mlflow
 import optuna
 from optuna.trial import FrozenTrial, Trial, TrialState
@@ -9,28 +5,11 @@ from optuna.trial import FrozenTrial, Trial, TrialState
 from .config import UNTUNED, Config, ModelName
 from .data import Dataset
 from .models import fit, space
+from .tracking import run_tags
 
 optuna.logging.set_verbosity(optuna.logging.WARNING)
 
 TRIAL_SEED = 0
-
-
-def git_commit() -> str:
-    try:
-        cmd = ["git", "describe", "--always", "--dirty"]
-        out = subprocess.run(cmd, capture_output=True, text=True, check=True)
-    except (OSError, subprocess.CalledProcessError):
-        return "unknown"
-    return out.stdout.strip()
-
-
-def run_tags(stage: str, model: ModelName) -> dict[str, str]:
-    return {
-        "stage": stage,
-        "model": model,
-        "host": os.environ.get("ADSEQ_HOST") or platform.node(),
-        "git_commit": git_commit(),
-    }
 
 
 def open_study(cfg: Config, name: ModelName) -> optuna.Study:
@@ -58,10 +37,10 @@ def run_trial(trial: Trial, name: ModelName, ds: Dataset, max_epochs: int) -> fl
     return info["val_rmse_scaled"]
 
 
-def tune(cfg: Config, ds: Dataset, name: ModelName) -> dict:
+def tune(cfg: Config, ds: Dataset, name: ModelName) -> None:
     if name in UNTUNED:
         print(f"[tune] {name}: nothing to tune")
-        return {}
+        return
     study = open_study(cfg, name)
     todo = cfg.n_trials - n_done(study)
 
@@ -86,6 +65,12 @@ def tune(cfg: Config, ds: Dataset, name: ModelName) -> dict:
             print(f"[tune] {name}: already tuned ({cfg.n_trials} trials)")
         best, val = study.best_params, study.best_value
         mlflow.log_params(best)
-        mlflow.log_metrics({"best_val_rmse_scaled": val, "best_val_rmse": val * ds.y_scale})
+        mlflow.log_dict(best, "best_params.json")
+        mlflow.log_metrics(
+            {
+                "n_trials": n_done(study),
+                "best_val_rmse_scaled": val,
+                "best_val_rmse": val * ds.y_scale,
+            }
+        )
     print(f"[tune] {name}: done, best val RMSE {val * ds.y_scale:.2f} ft^3/min  {best}")
-    return best
