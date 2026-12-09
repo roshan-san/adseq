@@ -57,7 +57,7 @@ class Rows:
     stride: int = 1
 
     def part(self, name: str) -> np.ndarray:
-        rows = self.split == name
+        rows = np.isin(self.split, ("train", "val") if name == "pretest" else (name,))
         if name != "test":
             rows &= self.pos % self.stride == 0
         return np.flatnonzero(rows)

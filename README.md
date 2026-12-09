@@ -54,6 +54,10 @@ uv run adseq report
 - `runs/<name>/`: the Optuna studies and the report: `summary.csv`, `chosen_params.csv`,
   `significance.csv`, `test_predictions.pdf`, `learning_curves.pdf`.
 
+Each seed is fitted on train (validation for early stopping) for the validation scores, then
+refitted on train+validation for the same number of epochs or rounds for the test scores. Metrics
+ending in `_ens` score the five-seed average forecast.
+
 Test is evaluated once: fix every design choice on the validation split first, then run the full
 experiment under a fresh `--name` and report every model.
 

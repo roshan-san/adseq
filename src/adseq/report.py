@@ -32,12 +32,12 @@ PROPOSED = ("rnn_res", "gru_res", "lstm_res")
 METRICS = ("adj_r2", "mape", "rmse", "mae", "teei", "r2")
 SPLITS = ("train", "val", "test")
 SHOWN = (
-    "train_rmse_mean",
     "val_rmse_mean",
     "test_rmse_mean",
-    "test_mape_mean",
-    "test_adj_r2_mean",
-    "test_teei_mean",
+    "test_rmse_ens",
+    "test_mape_ens",
+    "test_adj_r2_ens",
+    "test_teei_ens",
 )
 ZOOM = ("2023-02-17", "2023-02-28")
 UNITS = "ft$^3$/min"
@@ -53,7 +53,7 @@ def summary_table(runs: pd.DataFrame) -> pd.DataFrame:
         f"metrics.{split}_{m}_{stat}": f"{split}_{m}_{stat}"
         for split in SPLITS
         for m in METRICS
-        for stat in ("mean", "std")
+        for stat in ("mean", "std", "ens")
     }
     cols |= {"metrics.n_seeds": "n_seeds", "run_id": "run_id"}
     table = runs.filter(items=list(cols)).rename(columns=cols)
@@ -69,7 +69,7 @@ def chosen_params(cfg: Config) -> pd.DataFrame:
 
 
 def best_proposed(summary: pd.DataFrame) -> str | None:
-    found = summary.loc[summary.index.isin(PROPOSED), "val_rmse_mean"]
+    found = summary.loc[summary.index.isin(PROPOSED), "val_rmse_ens"]
     return str(found.idxmin()) if not found.empty else None
 
 
@@ -160,7 +160,7 @@ def significance(preds: dict[str, dict], best: str) -> pd.DataFrame:
     def sq_err(name: str) -> np.ndarray:
         if not np.array_equal(preds[name]["dates"], ref["dates"]):
             raise ValueError(f"{name} and {best} were evaluated on different rows")
-        return ((preds[name]["preds"][:, test] - y) ** 2).mean(0)
+        return (preds[name]["preds"].mean(0)[test] - y) ** 2
 
     rivals = ["sj_mlp", "lgbm_res", best.removesuffix("_res"), "persistence"]
     rows = [

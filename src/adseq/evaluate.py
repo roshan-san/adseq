@@ -1,4 +1,9 @@
-"""Refit each model with its tuned params over several seeds and score every split."""
+"""Fit each model with its tuned params over several seeds and score every split.
+
+Per seed: fit on train (val for early stopping) -> train and val scores; refit the same params
+on train+val for the epochs/rounds the first fit chose -> test scores. The five-seed average
+forecast is scored too (metrics ending in `_ens`).
+"""
 
 import tempfile
 from pathlib import Path
@@ -83,10 +88,23 @@ def mean_std(scores: list[dict[str, float]]) -> str:
     return f"{rmse.mean():.2f}" + (f" ± {rmse.std():.2f}" if len(rmse) > 1 else "")
 
 
+def score(rows: Rows, pred: np.ndarray, n_inputs: int) -> dict[str, dict[str, float]]:
+    out = {}
+    for split in SPLITS:
+        idx = rows.part(split)
+        out[split] = regression_metrics(rows.y_true[idx], pred[idx], n_inputs)
+    return out
+
+
+def flat(scores: dict[str, dict[str, float]], suffix: str = "") -> dict[str, float]:
+    return {f"{s}_{k}{suffix}": v for s, m in scores.items() for k, v in m.items()}
+
+
 def evaluate(cfg: Config, data: Data, name: ModelName) -> None:
     hp = best_params(cfg, name)
     n_inputs = 1 if name == "persistence" else data.n_features
     rows = data.rows
+    is_test = rows.split == "test"
     preds = []
     scores: dict[str, list[dict[str, float]]] = {split: [] for split in SPLITS}
 
@@ -95,31 +113,34 @@ def evaluate(cfg: Config, data: Data, name: ModelName) -> None:
         for seed in cfg.seeds:
             with mlflow.start_run(run_name=f"seed-{seed}", nested=True, tags={"seed": str(seed)}):
                 predict, info = fit(name, hp, data, seed, cfg.max_epochs)
-                pred = predict()
-                seed_scores = {}
+                steps = int(info.get("best_epoch", info.get("best_round", 0)))
+                with mlflow.start_run(run_name="refit", nested=True):
+                    refit_predict, refit_info = fit(name, hp, data, seed, cfg.max_epochs, steps)
+                    mlflow.log_metrics(refit_info)
+                pred = np.where(is_test, refit_predict(), predict())
+                seed_scores = score(rows, pred, n_inputs)
                 for split in SPLITS:
-                    idx = rows.part(split)
-                    seed_scores[split] = regression_metrics(rows.y_true[idx], pred[idx], n_inputs)
                     scores[split].append(seed_scores[split])
                 mlflow.log_params({"seed": seed, **hp})
                 mlflow.log_metrics(info)
-                mlflow.log_metrics(
-                    {f"{s}_{k}": v for s, m in seed_scores.items() for k, v in m.items()}
-                )
+                mlflow.log_metrics(flat(seed_scores))
             preds.append(pred)
             val, test = seed_scores["val"], seed_scores["test"]
             print(
                 f"[eval] {name} seed {seed}: val RMSE {val['rmse']:.2f}; "
-                f"test RMSE {test['rmse']:.2f}, R2 {test['r2']:.3f}"
+                f"test RMSE {test['rmse']:.2f} (after refit on train+val), R2 {test['r2']:.3f}"
             )
 
         for split, per_seed in scores.items():
             log_summary(split, per_seed)
+        ens = score(rows, np.mean(preds, axis=0), n_inputs)
+        mlflow.log_metrics(flat(ens, "_ens"))
         mlflow.log_metric("n_seeds", float(len(cfg.seeds)))
         log_preds(rows, np.array(preds))
     print(
         f"[eval] {name}: done, val RMSE {mean_std(scores['val'])}, "
-        f"test RMSE {mean_std(scores['test'])} ft^3/min"
+        f"test RMSE {mean_std(scores['test'])}, "
+        f"five-seed average test RMSE {ens['test']['rmse']:.2f} ft^3/min"
     )
 
 
