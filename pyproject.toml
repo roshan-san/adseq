@@ -1,7 +1,7 @@
 [project]
 name = "adseq"
 version = "0.1.0"
-description = "Residual recurrent networks (RNN/GRU/LSTM) for 24-h biogas forecasting from full-scale co-digestion SCADA data"
+description = "Residual Recurrent Neural Network-Based Biogas Prediction System for Municipal Anaerobic Digestion"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
@@ -13,6 +13,8 @@ dependencies = [
     "optuna>=4",
     "mlflow>=3",
     "scikit-learn>=1.4",
+    "python-dotenv>=1",
+    "scipy>=1.18.1",
 ]
 
 [project.scripts]

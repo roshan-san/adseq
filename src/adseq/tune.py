@@ -1,3 +1,7 @@
+import os
+import platform
+import subprocess
+
 import mlflow
 import numpy as np
 import optuna
@@ -8,6 +12,24 @@ from .data import Dataset
 from .models import fit, space
 
 optuna.logging.set_verbosity(optuna.logging.WARNING)
+
+
+def git_commit() -> str:
+    try:
+        cmd = ["git", "describe", "--always", "--dirty"]
+        out = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+    return out.stdout.strip()
+
+
+def run_tags(stage: str, model: ModelName) -> dict[str, str]:
+    return {
+        "stage": stage,
+        "model": model,
+        "host": os.environ.get("ADSEQ_HOST") or platform.node(),
+        "git_commit": git_commit(),
+    }
 
 
 def open_study(cfg: Config, name: ModelName) -> optuna.Study:
@@ -73,7 +95,7 @@ def tune(cfg: Config, ds: Dataset, name: ModelName) -> dict:
         )
     else:
         print(f"[tune] {name}: already tuned ({done}/{cfg.n_trials} trials)")
-    with mlflow.start_run(run_name=f"tune/{name}"):
+    with mlflow.start_run(run_name=f"tune/{name}", tags=run_tags("tune", name)):
         if done < cfg.n_trials:
             study.optimize(
                 lambda trial: run_trial(trial, name, ds, cfg.training(TUNE), cfg.trial_seeds),

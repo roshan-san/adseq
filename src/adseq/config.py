@@ -1,8 +1,18 @@
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, NamedTuple, get_args
 
 RUNS = Path("runs")
+LOCAL_URI = "sqlite:///runs/mlflow.db"
+
+
+def tracking_uri() -> str:
+    return os.environ.get("MLFLOW_TRACKING_URI") or LOCAL_URI
+
+
+def experiment_name(name: str) -> str:
+    return f"/Shared/adseq-{name}" if tracking_uri().startswith("databricks") else name
 
 
 class Training(NamedTuple):

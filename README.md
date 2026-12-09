@@ -1,5 +1,7 @@
 # adseq
 
+**Residual Recurrent Neural Network-Based Biogas Prediction System for Municipal Anaerobic Digestion** (Batch 84)
+
 Residual recurrent networks (Res-RNN, Res-GRU, Res-LSTM) for forecasting the next-24-h mean biogas
 flow from minute-level SCADA data of the Muscatine, IA water resource recovery facility, compared
 with persistence, ridge, LightGBM, plain RNN/GRU/LSTM and the MLP of Schroer & Just (2024).
@@ -17,6 +19,7 @@ uv run prepare_data.py  # downloads the data and builds data/processed/SCADA-FIN
 ## Run
 
 ```bash
+uv run adseq reproduce   # their MLP vs the scores saved in their notebook
 uv run adseq evaluate --models persistence ridge sj_mlp
 uv run adseq tune --models rnn_res rnn && uv run adseq evaluate --models rnn_res rnn
 uv run adseq tune --models gru_res gru && uv run adseq evaluate --models gru_res gru
@@ -26,7 +29,9 @@ uv run adseq report
 uv run adseq ui
 ```
 
-Results go to MLflow (`runs/mlflow.db`) and `runs/main/`. `uv run adseq <command> --help` lists
+Results go to MLflow (`runs/mlflow.db`, or Databricks when `.env` sets `MLFLOW_TRACKING_URI=databricks`;
+see `.env.example`) and `runs/main/`. With several machines, log to Databricks and run each model's
+`tune` and `evaluate` on the same machine: its Optuna study is a local file in `runs/main/`. `uv run adseq <command> --help` lists
 the options.
 
 ## Data and references

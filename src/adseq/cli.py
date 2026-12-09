@@ -6,23 +6,32 @@ from typing import Annotated
 
 import mlflow
 import tyro
+from dotenv import load_dotenv
 from mlflow.lightgbm import autolog as autolog_lightgbm
 
-from .config import EVAL, RUNS, TUNE, UNTUNED, Config, ModelName
+from .config import (
+    EVAL,
+    LOCAL_URI,
+    RUNS,
+    TUNE,
+    UNTUNED,
+    Config,
+    ModelName,
+    experiment_name,
+    tracking_uri,
+)
 from .data import Dataset, build_dataset, load_processed
-from .evaluate import evaluate
+from .evaluate import evaluate, reproduce
 from .report import make_report
 from .tune import tune
 
 Cfg = Annotated[Config, tyro.conf.arg(name="")]
-MLFLOW_URI = "sqlite:///runs/mlflow.db"
 
 
 def start_tracking(cfg: Config) -> None:
     RUNS.mkdir(exist_ok=True)
-    os.environ.setdefault("MLFLOW_ENABLE_ARTIFACTS_PROGRESS_BAR", "false")
-    mlflow.set_tracking_uri(MLFLOW_URI)
-    mlflow.set_experiment(cfg.name)
+    mlflow.set_tracking_uri(tracking_uri())
+    mlflow.set_experiment(experiment_name(cfg.name))
     autolog_lightgbm(log_models=False, log_datasets=False, silent=True)
 
 
@@ -53,7 +62,15 @@ def report_cmd(cfg: Cfg) -> None:
     make_report(cfg)
 
 
+def reproduce_cmd() -> None:
+    reproduce()
+
+
 def ui_cmd(port: int = 5000) -> None:
+    if tracking_uri() != LOCAL_URI:
+        host = os.environ.get("DATABRICKS_HOST", tracking_uri())
+        print(f"[ui] runs are logged remotely; open {host} in the browser")
+        return
     RUNS.mkdir(exist_ok=True)
     print(
         f"[ui] MLflow at http://127.0.0.1:{port} (the first start can take ~30 s); Ctrl-C closes it"
@@ -64,7 +81,7 @@ def ui_cmd(port: int = 5000) -> None:
         "mlflow",
         "ui",
         "--backend-store-uri",
-        MLFLOW_URI,
+        LOCAL_URI,
         "--port",
         str(port),
     ]
@@ -79,8 +96,15 @@ def ui_cmd(port: int = 5000) -> None:
 
 
 def main() -> None:
+    load_dotenv(".env")
     if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(line_buffering=True)
     tyro.extras.subcommand_cli_from_dict(
-        {"tune": tune_cmd, "evaluate": evaluate_cmd, "report": report_cmd, "ui": ui_cmd}
+        {
+            "tune": tune_cmd,
+            "evaluate": evaluate_cmd,
+            "report": report_cmd,
+            "reproduce": reproduce_cmd,
+            "ui": ui_cmd,
+        }
     )

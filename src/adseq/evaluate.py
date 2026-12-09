@@ -7,14 +7,16 @@ import pandas as pd
 from sklearn.metrics import (
     mean_absolute_error,
     mean_absolute_percentage_error,
+    mean_squared_error,
     r2_score,
     root_mean_squared_error,
 )
+from sklearn.model_selection import train_test_split
 
 from .config import EVAL, UNTUNED, Config, ModelName
-from .data import Dataset
-from .models import fit, predict, refit
-from .tune import n_done, open_study
+from .data import TARGET, Dataset, load_processed
+from .models import fit, predict, refit, sj_mlp_pipeline
+from .tune import n_done, open_study, run_tags
 
 SPLITS = ("train", "val", "test")
 
@@ -84,8 +86,9 @@ def evaluate(cfg: Config, ds: Dataset, name: ModelName) -> None:
     def metrics(p: np.ndarray, rows: np.ndarray) -> dict[str, float]:
         return regression_metrics(ds.y_true[rows], p[rows], n_inputs)
 
-    fits, preds, vals, tests = [], [], [], []
-    with mlflow.start_run(run_name=f"eval/{name}"):
+    fits, preds, trains, vals, tests = [], [], [], [], []
+    with mlflow.start_run(run_name=f"eval/{name}", tags=run_tags("eval", name)):
+        mlflow.log_param("y_scale", ds.y_scale)
         for seed in cfg.seeds:
             with mlflow.start_run(run_name=f"seed-{seed}", nested=True, tags={"seed": str(seed)}):
                 fitted, info = fit(name, hp, ds, train, seed)
@@ -104,12 +107,14 @@ def evaluate(cfg: Config, ds: Dataset, name: ModelName) -> None:
                 mlflow.log_metrics({f"{s}_{k}": v for s, m in scores.items() for k, v in m.items()})
             fits.append(fit_pred)
             preds.append(pred)
+            trains.append(scores["train"])
             vals.append(v := scores["val"])
             tests.append(t := scores["test"])
             print(
                 f"[eval] {name} seed {seed}: val RMSE {v['rmse']:.2f}; "
                 f"test RMSE {t['rmse']:.2f}, R2 {t['r2']:.3f}"
             )
+        log_summary("train", trains)
         log_summary("val", vals)
         log_summary("test", tests)
         mlflow.log_metric("n_seeds", float(len(cfg.seeds)))
@@ -122,3 +127,34 @@ def evaluate(cfg: Config, ds: Dataset, name: ModelName) -> None:
             f"[eval] {name}: done, val RMSE {mean_std(vals)}, test RMSE {mean_std(tests)} ft^3/min"
         )
         log_preds(ds, np.array(fits), np.array(preds))
+
+
+SJ_NOTEBOOK = {
+    "train_mse": 265.418,
+    "rmse": 20.294,
+    "mape": 0.134,
+    "r2": 0.776,
+    "adj_r2": 0.776,
+    "teei": 0.469,
+}
+
+
+def reproduce() -> None:
+    df = load_processed()
+    X, y = df.drop(columns=TARGET).to_numpy(float), df[TARGET].to_numpy(float)
+    X_train, X_test, y_train, y_test = map(
+        np.asarray, train_test_split(X, y, test_size=0.2, shuffle=False)
+    )
+    print(f"[reproduce] their split: {len(y_train)} train, {len(y_test)} test rows; seed 1")
+    model = sj_mlp_pipeline(seed=1).fit(X_train, y_train)
+    m = regression_metrics(y_test, np.asarray(model.predict(X_test)), X.shape[1])
+    ours = {
+        "train_mse": float(mean_squared_error(y_train, model.predict(X_train))),
+        **{k: m[k] for k in ("rmse", "r2", "adj_r2", "teei")},
+        "mape": m["mape"] / 100,
+    }
+    for k, published in SJ_NOTEBOOK.items():
+        same = round(ours[k], 3) == published
+        print(
+            f"[reproduce] {k:9s} theirs {published:8.3f}  ours {ours[k]:8.3f}  {'match' if same else 'DIFFERS'}"
+        )
