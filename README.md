@@ -60,6 +60,9 @@ uv run adseq report
 - `runs/<name>/`: the Optuna studies and the report: `summary.csv`, `chosen_params.csv`,
   `significance.csv`, `test_predictions.pdf`, `learning_curves.pdf`.
 
+Test is evaluated once: fix every design choice on the validation split first, then run the full
+experiment under a fresh `--name` and report every model.
+
 Use a new `--name` (default `main`) whenever you re-run after changing the code, so old and new
 results don't mix. With several machines, log to Databricks and run each model's `tune` and
 `evaluate` on the same machine: its Optuna study is a local file in `runs/<name>/`.

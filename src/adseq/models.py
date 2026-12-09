@@ -13,9 +13,8 @@ from sklearn.preprocessing import StandardScaler
 from torch import nn
 
 from .config import ModelName
-from .data import WINDOWS, Dataset, chunks
+from .data import HORIZON, WINDOWS, Dataset, chunks
 
-RIDGE_CV_GAP = 300
 RNN_PATIENCE = 20
 RNN_EPOCH_WINDOWS = 30_000
 LGBM_MAX_ROUNDS = 5000
@@ -26,7 +25,7 @@ CELLS = {"rnn": nn.RNN, "gru": nn.GRU, "lstm": nn.LSTM}
 
 def fit_ridge(ds: Dataset) -> tuple[Pipeline, dict]:
     rows = ds.part("train")
-    model = make_pipeline(StandardScaler(), RidgeCV(cv=TimeSeriesSplit(gap=RIDGE_CV_GAP)))
+    model = make_pipeline(StandardScaler(), RidgeCV(cv=TimeSeriesSplit(gap=HORIZON)))
     model.fit(ds.X[rows].astype(float), ds.y_true[rows])
     ridge = model.named_steps["ridgecv"]
     return model, {"alpha": float(ridge.alpha_), "n_params": ridge.coef_.size + 1}
