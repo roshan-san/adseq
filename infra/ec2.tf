@@ -33,7 +33,7 @@ resource "aws_security_group" "ssh" {
 
 resource "aws_instance" "tune" {
   ami                    = data.aws_ami.ubuntu.id
-  instance_type          = "c7i.xlarge"
+  instance_type          = "m7i-flex.large"
   key_name               = aws_key_pair.main.key_name
   vpc_security_group_ids = [aws_security_group.ssh.id]
 

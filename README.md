@@ -12,6 +12,7 @@ Requires [uv](https://docs.astral.sh/uv/); it installs Python 3.12 if needed.
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh   # install uv
+sudo apt-get install -y libgomp1                  # Linux servers: OpenMP, needed by LightGBM
 git clone https://github.com/roshan-san/adseq.git && cd adseq
 uv sync --extra cpu      # CPU only
 uv sync --extra cu132    # or: NVIDIA GPU
