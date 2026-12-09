@@ -51,8 +51,8 @@ uv run adseq report
 
 - MLflow: every tuning trial and evaluation seed, with per-epoch curves. View local runs with
   `uv run mlflow ui`; on Databricks open the workspace (experiment `/Shared/adseq-<name>`).
-- `runs/<name>/`: the Optuna studies and the report: `summary.csv`, `chosen_params.csv`,
-  `significance.csv`, `test_predictions.pdf`, `learning_curves.pdf`.
+- `runs/<name>/`: the Optuna studies and the report: `summary.csv`, `significance.csv`,
+  `test_predictions.png`. Tuned hyperparameters and learning curves: read them in MLflow.
 
 Each seed is fitted on train (validation for early stopping) for the validation scores, then
 refitted on train+validation for the same number of epochs or rounds for the test scores. Metrics
