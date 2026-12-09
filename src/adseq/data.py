@@ -6,6 +6,7 @@ import pandas as pd
 from sklearn.model_selection import train_test_split
 
 PROCESSED = Path("data/processed/SCADA-FINAL.csv")
+TEST_FRAC = 0.2
 VAL_FRAC = 0.2
 TARGET = "Forecast"
 PERSISTENCE = "Biogas_prev_hour_avg"
@@ -13,7 +14,7 @@ HORIZON = 1440
 STEP = 60
 WINDOWS = (12, 24, 48, 72)
 MAX_WINDOW = max(WINDOWS)
-MLP_DROPS = ["day_sin", "day_cos", "D2_TEMPERATURE", "Q-influent_MGD"]
+DROPPED_COLUMNS = ["day_sin", "day_cos", "D2_TEMPERATURE", "Q-influent_MGD"]
 STATIC = ("prev", "hour_")
 CHUNK = 4096
 
@@ -21,12 +22,12 @@ CHUNK = 4096
 def load_processed() -> pd.DataFrame:
     if not PROCESSED.exists():
         raise FileNotFoundError(f"{PROCESSED} missing: run `uv run prepare_data.py`")
-    return pd.read_csv(PROCESSED, index_col=0, parse_dates=True).drop(columns=MLP_DROPS)
+    return pd.read_csv(PROCESSED, index_col=0, parse_dates=True).drop(columns=DROPPED_COLUMNS)
 
 
 def time_split(dates: pd.DatetimeIndex) -> np.ndarray:
     rows = np.arange(len(dates))
-    train_rows, test_rows = train_test_split(rows, test_size=0.2, shuffle=False)
+    train_rows, test_rows = train_test_split(rows, test_size=TEST_FRAC, shuffle=False)
     train_rows, val_rows = train_test_split(train_rows, test_size=VAL_FRAC, shuffle=False)
     split = np.full(len(rows), "train", dtype="<U5")
     split[val_rows], split[test_rows] = "val", "test"
