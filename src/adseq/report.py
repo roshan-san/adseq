@@ -76,24 +76,31 @@ def plot_test_predictions(cfg: Config, preds: dict[str, dict], best: str) -> Non
     dates = pd.to_datetime(ref["dates"][test])
     y = ref["y_true"][test]
     zoom = (dates >= ZOOM[0]) & (dates < ZOOM[1])
-    styles = {"persistence": ":", "sj_mlp": "--", best: "-"}
+    styles = {
+        "persistence": (":", "tab:gray"),
+        "sj_mlp": ("--", "tab:blue"),
+        best: ("-", "tab:red"),
+    }
 
-    fig, (full, near) = plt.subplots(2, 1, figsize=(3.5, 3.6))
+    fig, (full, near) = plt.subplots(2, 1, figsize=(3.5, 3.8))
     full.plot(dates[::10], y[::10], "k-", lw=0.8, label="Measured")
-    near.plot(dates[zoom], y[zoom], "k-", lw=0.8, label="Measured")
-    for name, ls in styles.items():
+    near.plot(dates[zoom], y[zoom], "k-", lw=0.8)
+    for name, (ls, color) in styles.items():
         if name not in preds:
             continue
         p = preds[name]["preds"].mean(0)[test]
+        full.plot([], [], ls=ls, color=color, lw=0.8, label=NAMES[name])
         if name != "persistence":
-            full.plot(dates[::10], p[::10], ls=ls, lw=0.7, label=NAMES[name])
-        near.plot(dates[zoom], p[zoom], ls=ls, lw=0.8, label=NAMES[name])
+            full.plot(dates[::10], p[::10], ls=ls, color=color, lw=0.6)
+        near.plot(dates[zoom], p[zoom], ls=ls, color=color, lw=0.8)
     for ax in (full, near):
         ax.set_ylabel(UNITS)
-        ax.legend(frameon=False, fontsize=6)
-    near.xaxis.set_major_formatter(mdates.DateFormatter("%d %b"))
-    fig.autofmt_xdate()
-    fig.tight_layout()
+        ax.xaxis.set_major_formatter(mdates.DateFormatter("%d %b"))
+        ax.tick_params(axis="x", labelrotation=30)
+    fig.legend(
+        *full.get_legend_handles_labels(), loc="upper center", ncol=2, frameon=False, fontsize=6
+    )
+    fig.tight_layout(rect=(0, 0, 1, 0.9))
     fig.savefig(cfg.run_dir / "test_predictions.png", dpi=300)
     plt.close(fig)
 
