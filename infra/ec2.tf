@@ -36,7 +36,16 @@ resource "aws_instance" "tune" {
   instance_type          = "c7i.xlarge"
   key_name               = aws_key_pair.main.key_name
   vpc_security_group_ids = [aws_security_group.ssh.id]
-  iam_instance_profile   = aws_iam_instance_profile.ec2_profile.name
+
+  root_block_device {
+    volume_size = 30
+    volume_type = "gp3"
+  }
+}
+
+resource "aws_ec2_instance_state" "tune" {
+  instance_id = aws_instance.tune.id
+  state       = var.instance_state
 }
 
 output "aws_public_ip" {

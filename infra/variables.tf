@@ -15,3 +15,14 @@ variable "my_ip" {
   type        = string
   description = "your public IP, allowed to SSH in"
 }
+
+variable "instance_state" {
+  type        = string
+  default     = "running"
+  description = "running or stopped; stop the instance when idle to save money"
+
+  validation {
+    condition     = contains(["running", "stopped"], var.instance_state)
+    error_message = "instance_state must be running or stopped"
+  }
+}
