@@ -1,9 +1,12 @@
+"""Refit each model with its tuned params over several seeds and score every split."""
+
 import tempfile
 from pathlib import Path
 
 import mlflow
 import numpy as np
 import pandas as pd
+from mlflow.artifacts import load_dict
 from sklearn.metrics import (
     mean_absolute_error,
     mean_absolute_percentage_error,
@@ -11,10 +14,10 @@ from sklearn.metrics import (
     root_mean_squared_error,
 )
 
-from ..config import Config, ModelName
-from ..tracking import run_tags
-from .data import Flat, Rows, load
-from .models import FITS
+from .config import EVAL_STRIDE, Config, ModelName
+from .data import Data, Rows, load
+from .models import UNTUNED, fit
+from .tracking import latest, run_tags
 
 SPLITS = ("train", "val", "test")
 
@@ -33,6 +36,26 @@ def regression_metrics(y: np.ndarray, p: np.ndarray, n_inputs: int) -> dict[str,
         "adj_r2": adj_r2,
         "teei": mape**2 * rmse / adj_r2 if adj_r2 > 0 else float("nan"),
     }
+
+
+def best_params(cfg: Config, model: ModelName) -> dict:
+    seeds = " ".join(map(str, cfg.seeds))
+    if model in UNTUNED:
+        print(f"[eval] {model}: nothing to tune; seeds {seeds}")
+        return {}
+    tuned = latest(cfg, "tune")
+    done = tuned.at[model, "metrics.n_trials"] if model in tuned.index else 0
+    if not done >= cfg.n_trials:
+        raise LookupError(
+            f"{model}: no finished tuning run with {cfg.n_trials} trials in {cfg.name}: run "
+            f"`adseq tune --name {cfg.name} --models {model} --n-trials {cfg.n_trials}` first"
+        )
+    run = tuned.loc[model]
+    print(
+        f"[eval] {model}: best of {int(done)} trials "
+        f"(val RMSE {run['metrics.best_val_rmse']:.2f} ft^3/min); seeds {seeds}"
+    )
+    return load_dict(f"runs:/{run['run_id']}/best_params.json")
 
 
 def log_summary(split: str, per_seed: list[dict[str, float]]) -> None:
@@ -60,23 +83,25 @@ def mean_std(scores: list[dict[str, float]]) -> str:
     return f"{rmse.mean():.2f}" + (f" ± {rmse.std():.2f}" if len(rmse) > 1 else "")
 
 
-def evaluate(cfg: Config, data: Flat, name: ModelName) -> None:
-    print(f"[eval] {name}: nothing to tune; seeds {' '.join(map(str, cfg.seeds))}")
-    n_inputs = 1 if name == "persistence" else data.X.shape[1]
+def evaluate(cfg: Config, data: Data, name: ModelName) -> None:
+    hp = best_params(cfg, name)
+    n_inputs = 1 if name == "persistence" else data.n_features
     rows = data.rows
     preds = []
     scores: dict[str, list[dict[str, float]]] = {split: [] for split in SPLITS}
 
     with mlflow.start_run(run_name=f"eval/{name}", tags=run_tags("eval", name)):
+        mlflow.log_param("y_scale", rows.y_scale)
         for seed in cfg.seeds:
             with mlflow.start_run(run_name=f"seed-{seed}", nested=True, tags={"seed": str(seed)}):
-                pred, info = FITS[name](data, seed)
+                predict, info = fit(name, hp, data, seed, cfg.max_epochs)
+                pred = predict()
                 seed_scores = {}
                 for split in SPLITS:
                     idx = rows.part(split)
                     seed_scores[split] = regression_metrics(rows.y_true[idx], pred[idx], n_inputs)
                     scores[split].append(seed_scores[split])
-                mlflow.log_param("seed", seed)
+                mlflow.log_params({"seed": seed, **hp})
                 mlflow.log_metrics(info)
                 mlflow.log_metrics(
                     {f"{s}_{k}": v for s, m in seed_scores.items() for k, v in m.items()}
@@ -98,12 +123,7 @@ def evaluate(cfg: Config, data: Flat, name: ModelName) -> None:
     )
 
 
-def evaluate_models(cfg: Config, names: list[ModelName]) -> None:
-    data = load()
-    for name in names:
+def evaluate_models(cfg: Config) -> None:
+    data = load(EVAL_STRIDE)
+    for name in cfg.models:
         evaluate(cfg, data, name)
-
-
-def tune_models(cfg: Config, names: list[ModelName]) -> None:
-    for name in names:
-        print(f"[tune] {name}: nothing to tune")

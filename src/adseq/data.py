@@ -1,3 +1,5 @@
+"""Load the processed SCADA file, split it in time, and build the model inputs."""
+
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,6 +16,7 @@ HORIZON = 1440
 DROPPED_COLUMNS = ["day_sin", "day_cos", "D2_TEMPERATURE", "Q-influent_MGD"]
 STEP = 60
 WINDOWS = (12, 24, 48, 72, 96)
+# every model scores the same rows: the ones with a full 96 h window behind them
 WARMUP = STEP * (max(WINDOWS) - 1)
 CLOCK = ["hour_sin", "hour_cos"]
 CHUNK = 4096
@@ -36,6 +39,10 @@ def time_split(dates: pd.DatetimeIndex) -> np.ndarray:
     split[(split == "val") & (dates >= test0 - gap)] = "gap"
     split[(split == "train") & (dates >= val0 - gap)] = "gap"
     return split
+
+
+def chunks(idx: np.ndarray) -> list[np.ndarray]:
+    return np.array_split(idx, max(1, len(idx) // CHUNK))
 
 
 @dataclass
@@ -68,8 +75,26 @@ class Rows:
         return y_scaled * self.y_scale + self.y_offset
 
 
-def build_rows(df: pd.DataFrame, split: np.ndarray, stride: int) -> tuple[Rows, np.ndarray]:
+@dataclass
+class Data:
+    rows: Rows
+    flat: np.ndarray  # S&J's features at each row, for persistence, ridge and the S&J MLP
+    hourly: np.ndarray  # hourly means of the sensors, every minute, for the window models
+    clock: np.ndarray  # hour of day at each row
+    n_features: int  # S&J's input count, the k of adjusted R2 for every model
+
+    def windows(self, idx: np.ndarray, window: int) -> np.ndarray:
+        if not 1 <= window <= max(WINDOWS):
+            raise ValueError(f"window {window} h outside 1..{max(WINDOWS)}")
+        lags = STEP * np.arange(window - 1, -1, -1)
+        return self.hourly[self.rows.pos[idx, None] - lags]
+
+
+def load(stride: int) -> Data:
+    print(f"[data] loading the data, a window every {stride} minute(s)")
+    df = load_processed()
     dates = pd.DatetimeIndex(df.index)
+    split = time_split(dates)
     pos = ((dates - dates[0]) // pd.Timedelta(minutes=1)).to_numpy()
     keep = (split != "gap") & (pos >= WARMUP)
     if not keep[split == "test"].all():
@@ -87,53 +112,16 @@ def build_rows(df: pd.DataFrame, split: np.ndarray, stride: int) -> tuple[Rows, 
         y_scale=float(y_train.max() - y_train.min()),
         stride=stride,
     )
-    return rows, keep
 
-
-def chunks(idx: np.ndarray) -> list[np.ndarray]:
-    return np.array_split(idx, max(1, len(idx) // CHUNK))
-
-
-def sensors(df: pd.DataFrame) -> list[str]:
-    return [c for c in df.columns.drop(TARGET) if "prev" not in c and c not in CLOCK]
-
-
-@dataclass
-class Hourly:
-    rows: Rows
-    hourly: np.ndarray
-    clock: np.ndarray
-    n_features: int  # S&J's input count, the k of adjusted R2 for every model
-
-    def windows(self, idx: np.ndarray, window: int) -> np.ndarray:
-        if not 1 <= window <= max(WINDOWS):
-            raise ValueError(f"window {window} h outside 1..{max(WINDOWS)}")
-        lags = STEP * np.arange(window - 1, -1, -1)
-        return self.hourly[self.rows.pos[idx, None] - lags]
-
-
-def load(stride: int) -> Hourly:
-    print(f"[data] loading the data, a window every {stride} minute(s)")
-    df = load_processed()
-    split = time_split(pd.DatetimeIndex(df.index))
-    rows, keep = build_rows(df, split, stride)
-    cols = sensors(df)
-    train = df.loc[split == "train", cols]
+    features = df.columns.drop(TARGET)
+    sensors = [c for c in features if "prev" not in c and c not in CLOCK]
+    train = df.loc[split == "train", sensors]
     lo, hi = train.min(), train.max()
-    grid = ((df[cols] - lo) / (hi - lo).replace(0, 1)).asfreq("min").ffill()
-    hourly = grid.rolling(STEP, min_periods=1).mean()
-    return Hourly(
+    grid = ((df[sensors] - lo) / (hi - lo).replace(0, 1)).asfreq("min").ffill()
+    return Data(
         rows=rows,
-        hourly=hourly.to_numpy(np.float32),
+        flat=df.loc[keep, features].to_numpy(float),
+        hourly=grid.rolling(STEP, min_periods=1).mean().to_numpy(np.float32),
         clock=df.loc[keep, CLOCK].to_numpy(np.float32),
-        n_features=df.shape[1] - 1,
+        n_features=len(features),
     )
-
-
-def tree_input(data: Hourly, idx: np.ndarray, window: int) -> np.ndarray:
-    n_seq = window * data.hourly.shape[1]
-    out = np.empty((len(idx), n_seq + data.clock.shape[1]), np.float32)
-    for c in chunks(np.arange(len(idx))):
-        out[c, :n_seq] = data.windows(idx[c], window).reshape(len(c), -1)
-        out[c, n_seq:] = data.clock[idx[c]]
-    return out
