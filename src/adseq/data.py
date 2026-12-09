@@ -132,3 +132,8 @@ def build_dataset(df: pd.DataFrame, stride: int) -> Dataset:
         y_scale=y_scale,
         stride=stride,
     )
+
+
+def load_dataset(stride: int) -> Dataset:
+    print(f"[data] loading the data, a window every {stride} minute(s)")
+    return build_dataset(load_processed(), stride)

@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 from mlflow.lightgbm import autolog as autolog_lightgbm
 
 from .config import EVAL_STRIDE, TUNE_STRIDE, Config
-from .data import Dataset, build_dataset, load_processed
+from .data import load_dataset
 from .evaluate import evaluate, reproduce
 from .report import make_report
 from .tune import tune
@@ -21,15 +21,10 @@ def start_tracking(cfg: Config) -> None:
     autolog_lightgbm(log_models=False, log_datasets=False, silent=True)
 
 
-def load(stride: int) -> Dataset:
-    print(f"[data] loading the data, a window every {stride} minute(s)")
-    return build_dataset(load_processed(), stride)
-
-
 def tune_cmd(cfg: Cfg) -> None:
     print(f"[tune] experiment '{cfg.name}': {' '.join(cfg.models)}, {cfg.n_trials} trials each")
     start_tracking(cfg)
-    ds = load(TUNE_STRIDE)
+    ds = load_dataset(TUNE_STRIDE)
     for name in cfg.models:
         tune(cfg, ds, name)
 
@@ -37,7 +32,7 @@ def tune_cmd(cfg: Cfg) -> None:
 def evaluate_cmd(cfg: Cfg) -> None:
     print(f"[eval] experiment '{cfg.name}': {' '.join(cfg.models)}")
     start_tracking(cfg)
-    ds = load(EVAL_STRIDE)
+    ds = load_dataset(EVAL_STRIDE)
     for name in cfg.models:
         evaluate(cfg, ds, name)
 
