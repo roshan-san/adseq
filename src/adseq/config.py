@@ -22,8 +22,6 @@ ModelName = Literal[
     "lstm_res",
 ]
 
-UNTUNED: tuple[ModelName, ...] = ("persistence", "ridge", "sj_mlp")
-
 
 @dataclass
 class Config:

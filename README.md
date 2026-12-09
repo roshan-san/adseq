@@ -27,12 +27,6 @@ Runs log to a local `mlflow.db` by default. To log to Databricks instead, copy `
 
 ## Run
 
-Check that their MLP reproduces first; every line should say `match`:
-
-```bash
-uv run adseq reproduce
-```
-
 A quick smoke test before the long runs:
 
 ```bash

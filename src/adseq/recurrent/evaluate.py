@@ -8,26 +8,24 @@ from mlflow.artifacts import load_dict
 from sklearn.metrics import (
     mean_absolute_error,
     mean_absolute_percentage_error,
-    mean_squared_error,
     r2_score,
     root_mean_squared_error,
 )
-from sklearn.model_selection import train_test_split
 
-from .config import UNTUNED, Config, ModelName
-from .data import TARGET, Dataset, load_processed
-from .models import fit, predict, sj_mlp_pipeline
-from .tracking import latest, run_tags
+from ..config import EVAL_STRIDE, Config, ModelName
+from ..tracking import latest, run_tags
+from .data import Hourly, Rows, load
+from .models import fit_recurrent, predict_recurrent
 
 SPLITS = ("train", "val", "test")
 
 
-def regression_metrics(y: np.ndarray, p: np.ndarray, k: int = 1) -> dict[str, float]:
+def regression_metrics(y: np.ndarray, p: np.ndarray, n_inputs: int) -> dict[str, float]:
     n = len(y)
     rmse = float(root_mean_squared_error(y, p))
     mape = float(mean_absolute_percentage_error(y, p))
     r2 = float(r2_score(y, p, force_finite=False))
-    adj_r2 = 1 - (1 - r2) * (n - 1) / (n - k - 1) if n > k + 1 else float("nan")
+    adj_r2 = 1 - (1 - r2) * (n - 1) / (n - n_inputs - 1) if n > n_inputs + 1 else float("nan")
     return {
         "rmse": rmse,
         "mae": float(mean_absolute_error(y, p)),
@@ -39,10 +37,6 @@ def regression_metrics(y: np.ndarray, p: np.ndarray, k: int = 1) -> dict[str, fl
 
 
 def best_params(cfg: Config, model: ModelName) -> dict:
-    seeds = " ".join(map(str, cfg.seeds))
-    if model in UNTUNED:
-        print(f"[eval] {model}: nothing to tune; seeds {seeds}")
-        return {}
     tuned = latest(cfg, "tune")
     done = tuned.at[model, "metrics.n_trials"] if model in tuned.index else 0
     if not done >= cfg.n_trials:
@@ -51,6 +45,7 @@ def best_params(cfg: Config, model: ModelName) -> dict:
             f"`adseq tune --name {cfg.name} --models {model} --n-trials {cfg.n_trials}` first"
         )
     run = tuned.loc[model]
+    seeds = " ".join(map(str, cfg.seeds))
     print(
         f"[eval] {model}: best of {int(done)} trials "
         f"(val RMSE {run['metrics.best_val_rmse']:.2f} ft^3/min); seeds {seeds}"
@@ -65,14 +60,14 @@ def log_summary(split: str, per_seed: list[dict[str, float]]) -> None:
     mlflow.log_metrics(mean | std)
 
 
-def log_preds(ds: Dataset, preds: np.ndarray) -> None:
+def log_preds(rows: Rows, preds: np.ndarray) -> None:
     with tempfile.TemporaryDirectory() as d:
         path = Path(d, "preds.npz")
         np.savez_compressed(
             path,
-            dates=ds.dates.strftime("%Y-%m-%d %H:%M").to_numpy(str),
-            split=ds.split,
-            y_true=ds.y_true,
+            dates=rows.dates.strftime("%Y-%m-%d %H:%M").to_numpy(str),
+            split=rows.split,
+            y_true=rows.y_true,
             preds=preds,
         )
         mlflow.log_artifact(str(path))
@@ -83,22 +78,23 @@ def mean_std(scores: list[dict[str, float]]) -> str:
     return f"{rmse.mean():.2f}" + (f" ± {rmse.std():.2f}" if len(rmse) > 1 else "")
 
 
-def evaluate(cfg: Config, ds: Dataset, name: ModelName) -> None:
+def evaluate(cfg: Config, data: Hourly, name: ModelName) -> None:
     hp = best_params(cfg, name)
-    n_inputs = 1 if name == "persistence" else ds.n_features
+    n_inputs = data.n_features
+    rows = data.rows
     preds = []
     scores: dict[str, list[dict[str, float]]] = {split: [] for split in SPLITS}
 
     with mlflow.start_run(run_name=f"eval/{name}", tags=run_tags("eval", name)):
-        mlflow.log_param("y_scale", ds.y_scale)
+        mlflow.log_param("y_scale", rows.y_scale)
         for seed in cfg.seeds:
             with mlflow.start_run(run_name=f"seed-{seed}", nested=True, tags={"seed": str(seed)}):
-                fitted, info = fit(name, hp, ds, seed, cfg.max_epochs)
-                pred = predict(fitted, name, hp, ds)
+                net, info = fit_recurrent(name, hp, data, seed, cfg.max_epochs)
+                pred = predict_recurrent(net, data)
                 seed_scores = {}
                 for split in SPLITS:
-                    rows = ds.part(split)
-                    seed_scores[split] = regression_metrics(ds.y_true[rows], pred[rows], n_inputs)
+                    idx = rows.part(split)
+                    seed_scores[split] = regression_metrics(rows.y_true[idx], pred[idx], n_inputs)
                     scores[split].append(seed_scores[split])
                 mlflow.log_params({"seed": seed, **hp})
                 mlflow.log_metrics(info)
@@ -115,37 +111,14 @@ def evaluate(cfg: Config, ds: Dataset, name: ModelName) -> None:
         for split, per_seed in scores.items():
             log_summary(split, per_seed)
         mlflow.log_metric("n_seeds", float(len(cfg.seeds)))
-        log_preds(ds, np.array(preds))
+        log_preds(rows, np.array(preds))
     print(
         f"[eval] {name}: done, val RMSE {mean_std(scores['val'])}, "
         f"test RMSE {mean_std(scores['test'])} ft^3/min"
     )
 
 
-SJ_NOTEBOOK = {
-    "train_mse": 265.418,
-    "rmse": 20.294,
-    "mape": 0.134,
-    "r2": 0.776,
-    "adj_r2": 0.776,
-    "teei": 0.469,
-}
-
-
-def reproduce() -> None:
-    df = load_processed()
-    X, y = df.drop(columns=TARGET).to_numpy(float), df[TARGET].to_numpy(float)
-    X_train, X_test, y_train, y_test = map(
-        np.asarray, train_test_split(X, y, test_size=0.2, shuffle=False)
-    )
-    print(f"[reproduce] their split: {len(y_train)} train, {len(y_test)} test rows; seed 1")
-    model = sj_mlp_pipeline(seed=1).fit(X_train, y_train)
-    m = regression_metrics(y_test, np.asarray(model.predict(X_test)), X.shape[1])
-    ours = {
-        "train_mse": float(mean_squared_error(y_train, model.predict(X_train))),
-        **{k: m[k] for k in ("rmse", "r2", "adj_r2", "teei")},
-        "mape": m["mape"] / 100,
-    }
-    for k, published in SJ_NOTEBOOK.items():
-        verdict = "match" if round(ours[k], 3) == published else "DIFFERS"
-        print(f"[reproduce] {k:9s} theirs {published:8.3f}  ours {ours[k]:8.3f}  {verdict}")
+def evaluate_models(cfg: Config, names: list[ModelName]) -> None:
+    data = load(EVAL_STRIDE)
+    for name in names:
+        evaluate(cfg, data, name)

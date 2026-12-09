@@ -158,7 +158,7 @@ def significance(preds: dict[str, dict], best: str) -> pd.DataFrame:
     y = ref["y_true"][test]
 
     def sq_err(name: str) -> np.ndarray:
-        if len(preds[name]["y_true"]) != len(ref["y_true"]):
+        if not np.array_equal(preds[name]["dates"], ref["dates"]):
             raise ValueError(f"{name} and {best} were evaluated on different rows")
         return ((preds[name]["preds"][:, test] - y) ** 2).mean(0)
 

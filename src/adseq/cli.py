@@ -1,17 +1,15 @@
 import io
 import sys
-from typing import Annotated
+from typing import Annotated, get_args
 
 import mlflow
 import tyro
 from dotenv import load_dotenv
 from mlflow.lightgbm import autolog as autolog_lightgbm
 
-from .config import EVAL_STRIDE, TUNE_STRIDE, Config
-from .data import load_dataset
-from .evaluate import evaluate, reproduce
+from . import baselines, recurrent, trees
+from .config import Config, ModelName
 from .report import make_report
-from .tune import tune
 
 Cfg = Annotated[Config, tyro.conf.arg(name="")]
 
@@ -21,20 +19,29 @@ def start_tracking(cfg: Config) -> None:
     autolog_lightgbm(log_models=False, log_datasets=False, silent=True)
 
 
+FOLDERS = (baselines, trees, recurrent)
+if sorted(m for f in FOLDERS for m in f.MODELS) != sorted(get_args(ModelName)):
+    raise RuntimeError("every model name must belong to exactly one folder")
+
+
+def picked(cfg: Config, models: tuple[ModelName, ...]) -> list[ModelName]:
+    return [name for name in cfg.models if name in models]
+
+
 def tune_cmd(cfg: Cfg) -> None:
     print(f"[tune] experiment '{cfg.name}': {' '.join(cfg.models)}, {cfg.n_trials} trials each")
     start_tracking(cfg)
-    ds = load_dataset(TUNE_STRIDE)
-    for name in cfg.models:
-        tune(cfg, ds, name)
+    for folder in FOLDERS:
+        if names := picked(cfg, folder.MODELS):
+            folder.tune_models(cfg, names)
 
 
 def evaluate_cmd(cfg: Cfg) -> None:
     print(f"[eval] experiment '{cfg.name}': {' '.join(cfg.models)}")
     start_tracking(cfg)
-    ds = load_dataset(EVAL_STRIDE)
-    for name in cfg.models:
-        evaluate(cfg, ds, name)
+    for folder in FOLDERS:
+        if names := picked(cfg, folder.MODELS):
+            folder.evaluate_models(cfg, names)
 
 
 def report_cmd(cfg: Cfg) -> None:
@@ -50,6 +57,5 @@ def main() -> None:
             "tune": tune_cmd,
             "evaluate": evaluate_cmd,
             "report": report_cmd,
-            "reproduce": reproduce,
         }
     )
