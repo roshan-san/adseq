@@ -2,9 +2,11 @@
 
 **Residual Recurrent Neural Network-Based Biogas Prediction System for Municipal Anaerobic Digestion** (Batch 84)
 
-Residual recurrent networks (Res-RNN, Res-GRU, Res-LSTM) for forecasting the next-24-h mean biogas
-flow from minute-level SCADA data of the Muscatine, IA water resource recovery facility, compared
-with persistence, ridge, LightGBM, plain RNN/GRU/LSTM and the MLP of Schroer & Just (2024).
+Residual recurrent networks (Res-RNN, Res-LSTM) for forecasting the next-24-h mean biogas
+flow from minute-level SCADA data of the Muscatine, IA water resource recovery facility. Each learns a
+correction to a ridge forecast (`*_ridge`, out-of-fold on the training rows). Compared with persistence,
+ridge, plain RNN/LSTM, the same networks on a
+persistence base (`*_res`, ablation) and the MLP of Schroer & Just (2024).
 
 ## Setup
 
@@ -12,7 +14,6 @@ Requires [uv](https://docs.astral.sh/uv/); it installs Python 3.12 if needed.
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh   # install uv
-sudo apt-get install -y libgomp1                  # Linux servers: OpenMP, needed by LightGBM
 git clone https://github.com/roshan-san/adseq.git && cd adseq
 uv sync --extra cpu      # CPU only
 uv sync --extra cu132    # or: NVIDIA GPU
@@ -31,8 +32,8 @@ Runs log to a local `mlflow.db` by default. To log to Databricks instead, copy `
 A quick smoke test before the long runs:
 
 ```bash
-uv run adseq tune --name smoke --models gru_res --n-trials 1 --max-epochs 2
-uv run adseq evaluate --name smoke --models persistence gru_res --seeds 1 --n-trials 1 --max-epochs 2
+uv run adseq tune --name smoke --models rnn_ridge --n-trials 1 --max-epochs 2
+uv run adseq evaluate --name smoke --models persistence rnn_ridge --seeds 1 --n-trials 1 --max-epochs 2
 ```
 
 The full experiment:
@@ -40,9 +41,9 @@ The full experiment:
 ```bash
 uv run adseq evaluate --models persistence ridge sj_mlp
 uv run adseq tune --models rnn_res rnn && uv run adseq evaluate --models rnn_res rnn
-uv run adseq tune --models gru_res gru && uv run adseq evaluate --models gru_res gru
 uv run adseq tune --models lstm_res lstm && uv run adseq evaluate --models lstm_res lstm
-uv run adseq tune --models lgbm_res lgbm && uv run adseq evaluate --models lgbm_res lgbm
+uv run adseq tune --models rnn_ridge && uv run adseq evaluate --models rnn_ridge
+uv run adseq tune --models lstm_ridge && uv run adseq evaluate --models lstm_ridge
 uv run adseq report
 ```
 
@@ -56,7 +57,7 @@ uv run adseq report
   `test_predictions.png`. Tuned hyperparameters and learning curves: read them in MLflow.
 
 Each seed is fitted on train (validation for early stopping) for the validation scores, then
-refitted on train+validation for the same number of epochs or rounds for the test scores. Metrics
+refitted on train+validation for the same number of epochs for the test scores. Metrics
 ending in `_ens` score the five-seed average forecast.
 
 Test is evaluated once: fix every design choice on the validation split first, then run the full

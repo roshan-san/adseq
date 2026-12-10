@@ -62,12 +62,6 @@ class Rows:
             rows &= self.pos % self.stride == 0
         return np.flatnonzero(rows)
 
-    def base_level(self, residual: bool) -> np.ndarray:
-        return self.scale(self.y_prev) if residual else np.zeros_like(self.y_true)
-
-    def target(self, residual: bool) -> np.ndarray:
-        return (self.scale(self.y_true) - self.base_level(residual)).astype(np.float32)
-
     def scale(self, y: np.ndarray) -> np.ndarray:
         return (y - self.y_offset) / self.y_scale
 
@@ -75,10 +69,10 @@ class Rows:
         return y_scaled * self.y_scale + self.y_offset
 
 
-@dataclass
+@dataclass(eq=False)  # hashed by identity, so models can cache a ridge base per Data
 class Data:
     rows: Rows
-    flat: np.ndarray  # S&J's features at each row, for persistence, ridge and the S&J MLP
+    flat: np.ndarray  # S&J's features at each row, for ridge (and the ridge base) and the S&J MLP
     hourly: np.ndarray  # hourly means of the sensors, every minute, for the window models
     clock: np.ndarray  # hour of day at each row
     n_features: int  # S&J's input count, the k of adjusted R2 for every model

@@ -17,16 +17,14 @@ NAMES = {
     "sj_mlp": "MLP, Schroer & Just (retrained)",
     "persistence": "Persistence",
     "ridge": "Ridge",
-    "lgbm": "LightGBM",
-    "lgbm_res": "Res-LightGBM",
     "rnn": "RNN",
-    "gru": "GRU",
     "lstm": "LSTM",
-    "rnn_res": "Res-RNN (proposed)",
-    "gru_res": "Res-GRU (proposed)",
-    "lstm_res": "Res-LSTM (proposed)",
+    "rnn_res": "Res-RNN-P (persistence base)",
+    "lstm_res": "Res-LSTM-P (persistence base)",
+    "rnn_ridge": "Res-RNN (proposed)",
+    "lstm_ridge": "Res-LSTM (proposed)",
 }
-PROPOSED = ("rnn_res", "gru_res", "lstm_res")
+PROPOSED = ("rnn_ridge", "lstm_ridge")
 METRICS = ("adj_r2", "mape", "rmse", "mae", "teei", "r2")
 SPLITS = ("train", "val", "test")
 SHOWN = (
@@ -38,7 +36,8 @@ SHOWN = (
     "test_teei_ens",
 )
 ZOOM = ("2023-02-17", "2023-02-28")
-UNITS = "ft$^3$/min"
+UNITS = "m$^3$/h"
+M3H = 60 * 0.3048**3
 
 
 def ordered(df: pd.DataFrame) -> pd.DataFrame:
@@ -58,6 +57,12 @@ def summary_table(runs: pd.DataFrame) -> pd.DataFrame:
     return ordered(table.astype({"n_seeds": int}))
 
 
+def rivals(best: str) -> list[str]:
+    """What the best proposed model is tested against: baselines, its base, its ablations."""
+    cell = best.split("_")[0]
+    return ["sj_mlp", "ridge", cell, f"{cell}_res", "persistence"]
+
+
 def best_proposed(summary: pd.DataFrame) -> str | None:
     found = summary.loc[summary.index.isin(PROPOSED), "val_rmse_ens"]
     return str(found.idxmin()) if not found.empty else None
@@ -74,7 +79,7 @@ def plot_test_predictions(cfg: Config, preds: dict[str, dict], best: str) -> Non
     ref = preds[best]
     test = ref["split"] == "test"
     dates = pd.to_datetime(ref["dates"][test])
-    y = ref["y_true"][test]
+    y = ref["y_true"][test] * M3H
     zoom = (dates >= ZOOM[0]) & (dates < ZOOM[1])
     styles = {
         "persistence": (":", "tab:gray"),
@@ -88,7 +93,7 @@ def plot_test_predictions(cfg: Config, preds: dict[str, dict], best: str) -> Non
     for name, (ls, color) in styles.items():
         if name not in preds:
             continue
-        p = preds[name]["preds"].mean(0)[test]
+        p = preds[name]["preds"].mean(0)[test] * M3H
         full.plot([], [], ls=ls, color=color, lw=0.8, label=NAMES[name])
         if name != "persistence":
             full.plot(dates[::10], p[::10], ls=ls, color=color, lw=0.6)
@@ -130,10 +135,9 @@ def significance(preds: dict[str, dict], best: str) -> pd.DataFrame:
             raise ValueError(f"{name} and {best} were evaluated on different rows")
         return (preds[name]["preds"].mean(0)[test] - y) ** 2
 
-    rivals = ["sj_mlp", "lgbm_res", best.removesuffix("_res"), "persistence"]
     rows = [
         {"model": best, "vs": r, **diebold_mariano(sq_err(best), sq_err(r), dates)}
-        for r in rivals
+        for r in rivals(best)
         if r in preds
     ]
     return pd.DataFrame(rows)
@@ -157,7 +161,7 @@ def make_report(cfg: Config) -> None:
         print(f"[report] no proposed model evaluated yet; saved summary.csv to {out}")
         return
     print(f"[report] best proposed model by validation RMSE: {best}")
-    needed = ["persistence", "sj_mlp", "lgbm_res", best, best.removesuffix("_res")]
+    needed = [best, *rivals(best)]
     preds = {name: load_preds(runs.loc[name, "run_id"]) for name in needed if name in runs.index}
     plot_test_predictions(cfg, preds, best)
     sig = significance(preds, best)

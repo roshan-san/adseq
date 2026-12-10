@@ -13,16 +13,6 @@ TRIAL_SEED = 0
 
 
 def space(name: ModelName, trial: Trial) -> dict:
-    if name.startswith("lgbm"):
-        return {
-            "learning_rate": trial.suggest_float("learning_rate", 5e-3, 0.2, log=True),
-            "num_leaves": trial.suggest_categorical("num_leaves", [7, 15, 31, 63, 127]),
-            "min_data_in_leaf": trial.suggest_categorical("min_data_in_leaf", [5, 10, 20, 50, 100]),
-            "feature_fraction": trial.suggest_float("feature_fraction", 0.1, 1.0),
-            "bagging_fraction": trial.suggest_float("bagging_fraction", 0.5, 1.0),
-            "lambda_l2": trial.suggest_float("lambda_l2", 1e-8, 10.0, log=True),
-            "window": trial.suggest_categorical("window", list(WINDOWS)),
-        }
     return {
         "lr": trial.suggest_float("lr", 1e-4, 3e-2, log=True),
         "weight_decay": trial.suggest_float("weight_decay", 1e-7, 1e-2, log=True),

@@ -9,7 +9,6 @@ dependencies = [
     "pandas>=2.2",
     "tyro>=0.9",
     "matplotlib>=3.9",
-    "lightgbm>=4.7.0",
     "optuna>=4",
     "mlflow>=3",
     "scikit-learn>=1.4",

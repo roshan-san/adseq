@@ -1,21 +1,23 @@
 """Every model. `fit` trains one and returns a function that predicts every row, plus info.
 
 With `refit=n`, a model trains on train+val ("pretest") instead of train: networks for n epochs
-and LightGBM for n rounds, without early stopping; ridge and the S&J MLP redo their own
-selection on the larger set and ignore n.
+without early stopping; ridge and the S&J MLP redo their own selection on the larger set and
+ignore n.
+
+Residual models learn a correction to a base forecast: `_res` to persistence, `_ridge` to ridge.
 """
 
 import copy
 from collections.abc import Callable
+from functools import cache
 
-import lightgbm as lgb
 import mlflow
 import numpy as np
 import torch
 from sklearn.linear_model import RidgeCV
 from sklearn.model_selection import TimeSeriesSplit
 from sklearn.neural_network import MLPRegressor
-from sklearn.pipeline import make_pipeline
+from sklearn.pipeline import Pipeline, make_pipeline
 from sklearn.preprocessing import StandardScaler
 from torch import nn
 
@@ -23,11 +25,10 @@ from .config import ModelName
 from .data import HORIZON, Data, chunks
 
 UNTUNED: tuple[ModelName, ...] = ("persistence", "ridge", "sj_mlp")
-LGBM_MAX_ROUNDS = 5000
-LGBM_PATIENCE = 100
 PATIENCE = 20
 EPOCH_WINDOWS = 30_000
-CELLS = {"rnn": nn.RNN, "gru": nn.GRU, "lstm": nn.LSTM}
+RIDGE_FOLDS = 5
+CELLS = {"rnn": nn.RNN, "lstm": nn.LSTM}
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 Predict = Callable[[], np.ndarray]
@@ -42,9 +43,7 @@ def fit(
         return fit_ridge(data, refit)
     if name == "sj_mlp":
         return fit_sj_mlp(data, seed, refit)
-    if name.startswith("lgbm"):
-        return fit_lgbm(name, hp, data, seed, refit)
-    if name.removesuffix("_res") in CELLS:
+    if cell(name) in CELLS:
         return fit_recurrent(name, hp, data, seed, max_epochs, refit)
     raise ValueError(f"no fit for model {name}: add it to models.fit")
 
@@ -53,16 +52,62 @@ def fit_rows(data: Data, refit: int | None) -> np.ndarray:
     return data.rows.part("train" if refit is None else "pretest")
 
 
+def cell(name: ModelName) -> str:
+    return name.split("_")[0]
+
+
+def base_level(name: ModelName, data: Data, refit: int | None) -> np.ndarray:
+    """Scaled forecast a residual model corrects; zero for the plain models."""
+    rows = data.rows
+    if name.endswith("_res"):
+        return rows.scale(rows.y_prev)
+    if name.endswith("_ridge"):
+        return rows.scale(ridge_base(data, pretest=refit is not None))
+    return np.zeros_like(rows.y_true)
+
+
+def residual_target(data: Data, level: np.ndarray) -> np.ndarray:
+    return (data.rows.scale(data.rows.y_true) - level).astype(np.float32)
+
+
 # --- baselines: S&J's features at each row, fit on every train row (no stride) ---
+
+
+def ridge() -> Pipeline:
+    return make_pipeline(StandardScaler(), RidgeCV(cv=TimeSeriesSplit(gap=HORIZON)))
 
 
 def fit_ridge(data: Data, refit: int | None) -> tuple[Predict, dict]:
     train = fit_rows(data, refit)
-    model = make_pipeline(StandardScaler(), RidgeCV(cv=TimeSeriesSplit(gap=HORIZON)))
+    model = ridge()
     model.fit(data.flat[train], data.rows.y_true[train])
-    ridge = model.named_steps["ridgecv"]
-    info = {"alpha": float(ridge.alpha_), "n_params": ridge.coef_.size + 1}
+    reg = model.named_steps["ridgecv"]
+    info = {"alpha": float(reg.alpha_), "n_params": reg.coef_.size + 1}
     return lambda: np.asarray(model.predict(data.flat)), info
+
+
+@cache
+def ridge_base(data: Data, pretest: bool) -> np.ndarray:
+    """Ridge forecast of every row, the base of the `_ridge` models.
+
+    Fit on every train row (train+val for the refit), no stride, so tuning and evaluation share
+    one base. The fit rows themselves get out-of-fold forecasts: they are cut into RIDGE_FOLDS
+    blocks in time, and each block is predicted by a ridge fit on the rows more than 24 h away
+    from it, so the residuals learned on train look like the ones met on val and test.
+    """
+    rows = data.rows
+    fit_idx = np.flatnonzero(np.isin(rows.split, ("train", "val") if pretest else ("train",)))
+    out = np.asarray(ridge().fit(data.flat[fit_idx], rows.y_true[fit_idx]).predict(data.flat))
+    t = rows.pos[fit_idx]
+    for block in np.array_split(np.arange(len(fit_idx)), RIDGE_FOLDS):
+        far = (t < t[block[0]] - HORIZON) | (t > t[block[-1]] + HORIZON)
+        model = ridge().fit(data.flat[fit_idx[far]], rows.y_true[fit_idx[far]])
+        out[fit_idx[block]] = model.predict(data.flat[fit_idx[block]])
+    print(
+        f"[base] ridge on {'train+val' if pretest else 'train'}: {len(fit_idx)} rows, "
+        f"out-of-fold over {RIDGE_FOLDS} blocks"
+    )
+    return out
 
 
 def fit_sj_mlp(data: Data, seed: int, refit: int | None) -> tuple[Predict, dict]:
@@ -84,73 +129,15 @@ def fit_sj_mlp(data: Data, seed: int, refit: int | None) -> tuple[Predict, dict]
     return lambda: np.asarray(model.predict(data.flat)), info
 
 
-# --- LightGBM: the hourly window flattened, plus the clock ---
-
-
-def tree_input(data: Data, idx: np.ndarray, window: int) -> np.ndarray:
-    n_seq = window * data.hourly.shape[1]
-    out = np.empty((len(idx), n_seq + data.clock.shape[1]), np.float32)
-    for c in chunks(np.arange(len(idx))):
-        out[c, :n_seq] = data.windows(idx[c], window).reshape(len(c), -1)
-        out[c, n_seq:] = data.clock[idx[c]]
-    return out
-
-
-def fit_lgbm(
-    name: ModelName, hp: dict, data: Data, seed: int, refit: int | None
-) -> tuple[Predict, dict]:
-    rows = data.rows
-    residual = name.endswith("_res")
-    target = rows.target(residual)
-    train, val = fit_rows(data, refit), rows.part("val")
-    params = {k: v for k, v in hp.items() if k != "window"} | {
-        "objective": "l2",
-        "metric": "rmse",
-        "bagging_freq": 1,
-        "seed": seed,
-        "deterministic": True,
-        "force_row_wise": True,
-        "verbosity": -1,
-    }
-    d_train = lgb.Dataset(tree_input(data, train, hp["window"]), target[train])
-    info: dict[str, float] = {}
-    if refit is None:
-        d_val = d_train.create_valid(tree_input(data, val, hp["window"]), target[val])
-        booster = lgb.train(
-            params,
-            d_train,
-            num_boost_round=LGBM_MAX_ROUNDS,
-            valid_sets=[d_val],
-            valid_names=["val"],
-            callbacks=[lgb.early_stopping(LGBM_PATIENCE, verbose=False)],
-        )
-        best = booster.best_iteration
-        info["val_rmse_scaled"] = booster.best_score["val"]["rmse"]
-    else:
-        booster = lgb.train(params, d_train, num_boost_round=refit)
-        best = refit
-    trees = booster.dump_model(num_iteration=best)["tree_info"]
-    info |= {"best_round": best, "n_params": sum(t["num_leaves"] for t in trees)}
-
-    def predict() -> np.ndarray:
-        out = [
-            np.asarray(booster.predict(tree_input(data, c, hp["window"]), num_iteration=best))
-            for c in chunks(np.arange(len(rows.dates)))
-        ]
-        return rows.unscale(np.concatenate(out) + rows.base_level(residual))
-
-    return predict, info
-
-
 # --- recurrent nets: the hourly window as a sequence, the clock into the head ---
 
 
 class RecurrentNet(nn.Module):
     def __init__(self, name: ModelName, hp: dict, n_seq: int, n_clock: int):
         super().__init__()
-        self.residual = name.endswith("_res")
+        self.residual = name != cell(name)
         self.window = hp["window"]
-        self.rnn = CELLS[name.removesuffix("_res")](
+        self.rnn = CELLS[cell(name)](
             n_seq,
             hp["hidden_size"],
             hp["num_layers"],
@@ -181,7 +168,8 @@ def fit_recurrent(
 
     torch.manual_seed(seed)
     model = RecurrentNet(name, hp, data.hourly.shape[1], data.clock.shape[1]).to(DEVICE)
-    target = torch.from_numpy(rows.target(model.residual)).to(DEVICE)
+    level = base_level(name, data, refit)
+    target = torch.from_numpy(residual_target(data, level)).to(DEVICE)
     opt = torch.optim.AdamW(model.parameters(), lr=hp["lr"], weight_decay=hp["weight_decay"])
     loss_fn = nn.MSELoss()
 
@@ -234,6 +222,6 @@ def fit_recurrent(
                 model.on_rows(data, c).cpu().numpy().astype(float)
                 for c in chunks(np.arange(len(rows.dates)))
             ]
-        return rows.unscale(np.concatenate(out) + rows.base_level(model.residual))
+        return rows.unscale(np.concatenate(out) + level)
 
     return predict, info

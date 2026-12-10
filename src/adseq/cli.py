@@ -5,7 +5,6 @@ from typing import Annotated
 import mlflow
 import tyro
 from dotenv import load_dotenv
-from mlflow.lightgbm import autolog as autolog_lightgbm
 
 from .config import Config
 from .evaluate import evaluate_models
@@ -17,7 +16,6 @@ Cfg = Annotated[Config, tyro.conf.arg(name="")]
 
 def start_tracking(cfg: Config) -> None:
     mlflow.set_experiment(cfg.experiment)
-    autolog_lightgbm(log_models=False, log_datasets=False, silent=True)
 
 
 def tune_cmd(cfg: Cfg) -> None:

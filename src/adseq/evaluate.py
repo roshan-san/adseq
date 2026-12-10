@@ -1,7 +1,7 @@
 """Fit each model with its tuned params over several seeds and score every split.
 
 Per seed: fit on train (val for early stopping) -> train and val scores; refit the same params
-on train+val for the epochs/rounds the first fit chose -> test scores. The five-seed average
+on train+val for the epochs the first fit chose -> test scores. The five-seed average
 forecast is scored too (metrics ending in `_ens`).
 """
 
@@ -113,7 +113,7 @@ def evaluate(cfg: Config, data: Data, name: ModelName) -> None:
         for seed in cfg.seeds:
             with mlflow.start_run(run_name=f"seed-{seed}", nested=True, tags={"seed": str(seed)}):
                 predict, info = fit(name, hp, data, seed, cfg.max_epochs)
-                steps = int(info.get("best_epoch", info.get("best_round", 0)))
+                steps = int(info.get("best_epoch", 0))
                 with mlflow.start_run(run_name="refit", nested=True):
                     refit_predict, refit_info = fit(name, hp, data, seed, cfg.max_epochs, steps)
                     mlflow.log_metrics(refit_info)

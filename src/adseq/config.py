@@ -12,14 +12,12 @@ ModelName = Literal[
     "sj_mlp",
     "persistence",
     "ridge",
-    "lgbm",
-    "lgbm_res",
     "rnn",
-    "gru",
     "lstm",
     "rnn_res",
-    "gru_res",
     "lstm_res",
+    "rnn_ridge",
+    "lstm_ridge",
 ]
 
 
