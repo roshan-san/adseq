@@ -1,10 +1,5 @@
 import tempfile
 
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.dates as mdates
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from mlflow.artifacts import download_artifacts
@@ -35,9 +30,6 @@ SHOWN = (
     "test_adj_r2_ens",
     "test_teei_ens",
 )
-ZOOM = ("2023-02-17", "2023-02-28")
-UNITS = "m$^3$/h"
-M3H = 60 * 0.3048**3
 
 
 def ordered(df: pd.DataFrame) -> pd.DataFrame:
@@ -73,41 +65,6 @@ def load_preds(run_id: str) -> dict:
         path = download_artifacts(run_id=run_id, artifact_path="preds.npz", dst_path=d)
         with np.load(path) as f:
             return {k: f[k] for k in ("dates", "split", "y_true", "preds")}
-
-
-def plot_test_predictions(cfg: Config, preds: dict[str, dict], best: str) -> None:
-    ref = preds[best]
-    test = ref["split"] == "test"
-    dates = pd.to_datetime(ref["dates"][test])
-    y = ref["y_true"][test] * M3H
-    zoom = (dates >= ZOOM[0]) & (dates < ZOOM[1])
-    styles = {
-        "persistence": (":", "tab:gray"),
-        "sj_mlp": ("--", "tab:blue"),
-        best: ("-", "tab:red"),
-    }
-
-    fig, (full, near) = plt.subplots(2, 1, figsize=(3.5, 3.8))
-    full.plot(dates[::10], y[::10], "k-", lw=0.8, label="Measured")
-    near.plot(dates[zoom], y[zoom], "k-", lw=0.8)
-    for name, (ls, color) in styles.items():
-        if name not in preds:
-            continue
-        p = preds[name]["preds"].mean(0)[test] * M3H
-        full.plot([], [], ls=ls, color=color, lw=0.8, label=NAMES[name])
-        if name != "persistence":
-            full.plot(dates[::10], p[::10], ls=ls, color=color, lw=0.6)
-        near.plot(dates[zoom], p[zoom], ls=ls, color=color, lw=0.8)
-    for ax in (full, near):
-        ax.set_ylabel(UNITS)
-        ax.xaxis.set_major_formatter(mdates.DateFormatter("%d %b"))
-        ax.tick_params(axis="x", labelrotation=30)
-    fig.legend(
-        *full.get_legend_handles_labels(), loc="upper center", ncol=2, frameon=False, fontsize=6
-    )
-    fig.tight_layout(rect=(0, 0, 1, 0.9))
-    fig.savefig(cfg.run_dir / "test_predictions.png", dpi=300)
-    plt.close(fig)
 
 
 def diebold_mariano(sq_a: np.ndarray, sq_b: np.ndarray, dates: pd.DatetimeIndex) -> dict:
@@ -150,7 +107,6 @@ def make_report(cfg: Config) -> None:
     if missing := [name for name in NAMES if name not in runs.index]:
         print(f"[report] not run, left out: {', '.join(missing)}")
     out = cfg.run_dir
-    plt.rcParams.update({"font.family": "serif", "font.size": 8})
 
     summary = summary_table(runs)
     summary.to_csv(out / "summary.csv")
@@ -163,8 +119,7 @@ def make_report(cfg: Config) -> None:
     print(f"[report] best proposed model by validation RMSE: {best}")
     needed = [best, *rivals(best)]
     preds = {name: load_preds(runs.loc[name, "run_id"]) for name in needed if name in runs.index}
-    plot_test_predictions(cfg, preds, best)
     sig = significance(preds, best)
     sig.to_csv(out / "significance.csv", index=False)
     print(sig.round(4).to_string(index=False))
-    print(f"[report] saved to {out}: summary.csv, significance.csv, test_predictions.png")
+    print(f"[report] saved to {out}: summary.csv, significance.csv")
