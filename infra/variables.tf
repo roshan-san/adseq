@@ -11,9 +11,9 @@ variable "project" {
   default     = "adseq-ml"
   description = "name for creating resources , on this project name"
 }
-variable "my_ip" {
-  type        = string
-  description = "your public IP, allowed to SSH in"
+variable "ssh_cidrs" {
+  type        = list(string)
+  description = "address blocks allowed to SSH in (your networks)"
 }
 
 variable "instance_state" {
